@@ -12,6 +12,7 @@ use PhpParser\ErrorHandler\ErrorHandler;
 use Psr\SimpleCache\CacheInterface;
 use SilverStripe\Core\Cache\CacheFactory;
 use SilverStripe\Dev\TestOnly;
+use Throwable;
 
 /**
  * A utility class which builds a manifest of all classes, interfaces and caches it.
@@ -115,6 +116,11 @@ class ClassManifest
      * @var array
      */
     protected $children = [];
+
+    /**
+     * @var array<string, string>
+     */
+    private array $conditionalClasses = [];
 
     /**
      * List of descendents for any class (direct + indirect children)
@@ -557,6 +563,7 @@ class ClassManifest
         $this->loadState([]);
         $this->roots = [];
         $this->children = [];
+        $this->conditionalClasses = [];
 
         $finder = new ManifestFileFinder();
         $finder->setOptions([
@@ -568,6 +575,7 @@ class ClassManifest
             },
         ]);
         $finder->find($this->base);
+        $this->removeUndeclaredClasses();
 
         foreach ($this->roots as $root) {
             $this->coalesceDescendants($root);
@@ -657,6 +665,9 @@ class ClassManifest
 
             $this->classes[$lowerClassName] = $pathname;
             $this->classNames[$lowerClassName] = $className;
+            if ($classInfo['conditional']) {
+                $this->conditionalClasses[$lowerClassName] = $className;
+            }
 
             // Add to children
             if ($classInfo['extends']) {
@@ -718,6 +729,63 @@ class ClassManifest
 
             $this->filesCache[$key] = $cache;
         }
+    }
+
+    /**
+     * The manifest parses files without running them, so it also lists classes whose file
+     * returns before declaring them, e.g. when an optional dependency is missing.
+     * Their subclasses drop out of the descendant lists, as nothing links them to a root any more.
+     */
+    private function removeUndeclaredClasses(): void
+    {
+        if (!$this->conditionalClasses) {
+            return;
+        }
+
+        // This manifest isn't necessarily registered with the ClassLoader yet,
+        // so make its own items loadable while checking
+        $autoloader = function (string $name): void {
+            $path = $this->getItemPath($name);
+            if ($path) {
+                require_once $path;
+            }
+        };
+        spl_autoload_register($autoloader);
+        $undeclared = [];
+        foreach ($this->conditionalClasses as $lowerClassName => $className) {
+            try {
+                if (class_exists($className)) {
+                    continue;
+                }
+            } catch (Throwable) {
+                // Thrown when the parent class, an interface or a trait can't be found, or when the
+                // file's guard throws instead of returning: either way PHP doesn't declare the class
+            }
+            $undeclared[$lowerClassName] = $className;
+        }
+        spl_autoload_unregister($autoloader);
+
+        if ($undeclared) {
+            $this->removeClasses($undeclared);
+        }
+    }
+
+    /**
+     * @param array<string, string> $classes
+     */
+    private function removeClasses(array $classes): void
+    {
+        $this->classes = array_diff_key($this->classes, $classes);
+        $this->classNames = array_diff_key($this->classNames, $classes);
+        $this->roots = array_diff_key($this->roots, $classes);
+        $this->children = array_map(
+            fn (array $children) => array_diff_key($children, $classes),
+            $this->children
+        );
+        $this->implementors = array_filter(array_map(
+            fn (array $implementors) => array_diff_key($implementors, $classes),
+            $this->implementors
+        ));
     }
 
     /**
@@ -805,6 +873,12 @@ class ClassManifest
             // Detect legacy cache keys (non-associative)
             $array = $data[$key];
             if (!empty($array) && is_numeric(key($array ?? []))) {
+                return false;
+            }
+        }
+        // Detect entries cached before conditional classes were flagged
+        foreach ($data['classes'] as $classInfo) {
+            if (!isset($classInfo['conditional'])) {
                 return false;
             }
         }

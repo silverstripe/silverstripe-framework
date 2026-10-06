@@ -19,6 +19,8 @@ class ClassManifestVisitor extends NodeVisitorAbstract
 
     private $enums = [];
 
+    private bool $mayReturnEarly = false;
+
     public function __construct()
     {
         $this->includeEnums = version_compare(phpversion(), '8.1.0', '>');
@@ -30,6 +32,7 @@ class ClassManifestVisitor extends NodeVisitorAbstract
         $this->traits = [];
         $this->enums = [];
         $this->interfaces = [];
+        $this->mayReturnEarly = false;
     }
 
     public function beforeTraverse(array $nodes)
@@ -56,7 +59,11 @@ class ClassManifestVisitor extends NodeVisitorAbstract
             $this->classes[(string)$node->namespacedName] = [
                 'extends' => $extends,
                 'interfaces' => $interfaces,
+                'conditional' => $this->mayReturnEarly,
             ];
+        } elseif ($node instanceof Node\Stmt\If_ || $node instanceof Node\Stmt\Return_) {
+            // Any `if` counts, as ClassContentRemover can strip the `return` out of its body
+            $this->mayReturnEarly = true;
         } elseif ($node instanceof Node\Stmt\Trait_) {
             $this->traits[(string)$node->namespacedName] = [];
         } elseif ($this->includeEnums && $node instanceof Node\Stmt\Enum_) {

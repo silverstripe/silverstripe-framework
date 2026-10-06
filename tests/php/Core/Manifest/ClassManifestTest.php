@@ -3,9 +3,18 @@
 namespace SilverStripe\Core\Tests\Manifest;
 
 use Exception;
+use Psr\SimpleCache\CacheInterface;
+use SilverStripe\Core\Cache\CacheFactory;
 use SilverStripe\Core\Manifest\ClassManifest;
+use SilverStripe\Core\Tests\Manifest\ConditionalClasses\BaseClass;
+use SilverStripe\Core\Tests\Manifest\ConditionalClasses\DeclaredClass;
+use SilverStripe\Core\Tests\Manifest\ConditionalClasses\MarkerInterface;
+use SilverStripe\Core\Tests\Manifest\ConditionalClasses\ThrowingGuardClass;
+use SilverStripe\Core\Tests\Manifest\ConditionalClasses\UndeclaredClass;
 use SilverStripe\Dev\SapphireTest;
 use PHPUnit\Framework\Attributes\DataProvider;
+use Symfony\Component\Cache\Adapter\ArrayAdapter;
+use Symfony\Component\Cache\Psr16Cache;
 
 /**
  * Tests for the {@link ClassManifest} class.
@@ -228,5 +237,63 @@ class ClassManifestTest extends SapphireTest
         $this->expectException(Exception::class);
         $manifest = new ClassManifest(dirname(__FILE__) . '/fixtures/classmanifest_duplicates');
         $manifest->init();
+    }
+
+    public function testRemovesConditionalClassesThatPhpDoesNotDeclare()
+    {
+        $classNames = $this->createConditionalManifest()->getClassNames();
+
+        $this->assertNotContains(UndeclaredClass::class, $classNames);
+        $this->assertNotContains(ThrowingGuardClass::class, $classNames);
+        $this->assertContains(DeclaredClass::class, $classNames);
+    }
+
+    public function testUndeclaredClassesAndTheirSubclassesAreNotListedAsDescendantsOrImplementors()
+    {
+        $manifest = $this->createConditionalManifest();
+        $expected = [strtolower(DeclaredClass::class) => DeclaredClass::class];
+
+        $this->assertSame($expected, $manifest->getDescendantsOf(BaseClass::class));
+        $this->assertSame($expected, $manifest->getImplementorsOf(MarkerInterface::class));
+    }
+
+    public function testReparsesFilesCachedWithoutConditionalFlag()
+    {
+        $cache = new Psr16Cache(new ArrayAdapter());
+        $path = dirname(__FILE__) . '/fixtures/classmanifest_conditional/module/classes/UndeclaredClass.php';
+        $cache->set('manifestFiles', [
+            'UndeclaredClass_php_' . md5_file($path) => [
+                'classes' => [
+                    UndeclaredClass::class => [
+                        'extends' => [BaseClass::class],
+                        'interfaces' => [MarkerInterface::class],
+                    ],
+                ],
+                'interfaces' => [],
+                'traits' => [],
+                'enums' => [],
+            ],
+        ]);
+        $cacheFactory = new class ($cache) implements CacheFactory {
+            public function __construct(private CacheInterface $cache)
+            {
+            }
+
+            public function create(string $service, array $params = []): CacheInterface
+            {
+                return $this->cache;
+            }
+        };
+
+        $classNames = $this->createConditionalManifest($cacheFactory)->getClassNames();
+
+        $this->assertNotContains(UndeclaredClass::class, $classNames);
+    }
+
+    private function createConditionalManifest(?CacheFactory $cacheFactory = null): ClassManifest
+    {
+        $manifest = new ClassManifest(dirname(__FILE__) . '/fixtures/classmanifest_conditional', $cacheFactory);
+        $manifest->init();
+        return $manifest;
     }
 }
