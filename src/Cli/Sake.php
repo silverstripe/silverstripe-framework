@@ -14,6 +14,7 @@ use SilverStripe\Core\Injector\Injector;
 use SilverStripe\Core\Kernel;
 use SilverStripe\Core\Manifest\VersionProvider;
 use SilverStripe\Dev\Deprecation;
+use SilverStripe\Versioned\Versioned;
 use Symfony\Component\Console\Application;
 use Symfony\Component\Console\Command\Command;
 use Symfony\Component\Console\Command\DumpCompletionCommand;
@@ -106,6 +107,9 @@ class Sake extends Application
                     $this->kernel->setBootDatabase($bootDatabase);
                 }
                 $this->kernel->boot($flush);
+            }
+            if (class_exists(Versioned::class)) {
+                Versioned::set_stage(Versioned::DRAFT);
             }
             // Register sake in the injector so we can access it from anywhere in the execution chain
             Injector::inst()->registerService($this, Sake::class);
