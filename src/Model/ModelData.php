@@ -3,7 +3,6 @@
 namespace SilverStripe\Model;
 
 use InvalidArgumentException;
-use LogicException;
 use ReflectionMethod;
 use ReflectionProperty;
 use SilverStripe\Core\ClassInfo;
@@ -32,6 +31,8 @@ class ModelData
 {
     use Extensible {
         defineMethods as extensibleDefineMethods;
+        getExtraMethodConfig as private extensibleGetExtraMethodConfig;
+        allMethodNames as private extensibleAllMethodNames;
     }
     use Injectable;
     use Configurable;
@@ -157,13 +158,12 @@ class ModelData
      */
     public function setFailover(ModelData $failover): void
     {
-        // Ensure cached methods from previous failover are removed
-        if ($this->failover) {
-            $this->removeMethodsFrom('failover');
-        }
-
         $this->failover = $failover;
-        $this->defineMethods();
+        if (isset($_REQUEST['debugfailover'])) {
+            $class = static::class;
+            $failoverClass = get_class($failover);
+            Debug::message("$class created with a failover class of {$failoverClass}");
+        }
     }
 
     /**
@@ -271,25 +271,79 @@ class ModelData
     // -----------------------------------------------------------------------------------------------------------------
 
     /**
-     * Add methods from the {@link ModelData::$failover} object
+     * Add methods from extensions and registered callbacks to the method table for this class.
      *
-     * @throws LogicException
+     * Failover methods are not added here, because the table is shared by every instance of the
+     * class; see {@link ModelData::getExtraMethodConfig()}. The class always gets an entry, even an
+     * empty one, so that the table is built once rather than on every lookup of an unknown method.
      */
     public function defineMethods()
     {
-        if ($this->failover && !is_object($this->failover)) {
-            throw new LogicException("ModelData::\$failover set to a non-object");
-        }
-        if ($this->failover) {
-            $this->addMethodsFrom('failover');
-
-            if (isset($_REQUEST['debugfailover'])) {
-                $class = static::class;
-                $failoverClass = get_class($this->failover);
-                Debug::message("$class created with a failover class of {$failoverClass}");
-            }
-        }
         $this->extensibleDefineMethods();
+        ModelData::$extra_methods[strtolower(static::class)] ??= [];
+    }
+
+    /**
+     * Get meta-data details on a named method, including methods offered by this instance's failover.
+     *
+     * Methods from extensions are shared by every instance of a class, so they are held in a static
+     * table keyed by class. A failover belongs to one instance, so its methods are looked up on the
+     * failover itself and are never visible to another instance of the same class.
+     *
+     * @param string $method
+     * @return array|null
+     */
+    protected function getExtraMethodConfig($method)
+    {
+        $config = $this->extensibleGetExtraMethodConfig($method);
+        if ($config !== null) {
+            return $config;
+        }
+        if ($this->failoverHasPublicMethod((string) $method)) {
+            return [
+                'property' => 'failover',
+                'index' => null,
+            ];
+        }
+        return null;
+    }
+
+    /**
+     * Whether the failover offers a method that may be called from outside it: a public method or a
+     * custom method such as one from an extension. Protected and private methods are excluded, because
+     * {@link ModelData::__call()} would otherwise be able to reach them.
+     *
+     * The public method list is cached per class, because this runs for every name that this object
+     * does not have itself, including each template variable lookup on a controller.
+     */
+    private function failoverHasPublicMethod(string $method): bool
+    {
+        $failover = $this->failover;
+        if (!$failover || !$failover->hasMethod($method)) {
+            return false;
+        }
+        return !method_exists($failover, $method)
+            || isset(static::findBuiltInMethods($failover)[strtolower($method)]);
+    }
+
+    /**
+     * Return the names of all the methods available on this object,
+     * including those offered by this instance's failover when $custom is true.
+     *
+     * @param bool $custom include methods added dynamically at runtime
+     * @return array Map of method names with lowercase keys
+     */
+    public function allMethodNames($custom = false)
+    {
+        $methods = $this->extensibleAllMethodNames($custom);
+        if ($custom && $this->failover) {
+            $failoverMethods = array_fill_keys(
+                array_keys($this->failover->allMethodNames(true)),
+                ['property' => 'failover', 'index' => null]
+            );
+            $methods = array_merge($failoverMethods, $methods);
+        }
+        return $methods;
     }
 
     /**
