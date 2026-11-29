@@ -2217,7 +2217,10 @@ class DataList extends ModelData implements SS_List, Resettable
      */
     public function prepopulateCaches(): void
     {
-        $ids = $this->sort(null)->column('ID');
+        // Sorting is only skipped when it can't change which records are in the list. With a limit,
+        // as on a page of a GridField, it decides which records those are.
+        $list = $this->dataQuery()->query()->getLimit() ? $this : $this->sort(null);
+        $ids = $list->column('ID');
         $this->extend('onPrepopulateCaches', $ids);
     }
 
