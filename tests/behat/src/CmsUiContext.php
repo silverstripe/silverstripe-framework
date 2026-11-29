@@ -210,15 +210,22 @@ class CmsUiContext implements Context
         return $cms_content_toolbar_element;
     }
 
+    /**
+     * Get the tree view in the Pages section after its open lists have loaded.
+     *
+     * The tree view fetches its lists after it mounts, so a step that does not wait can miss a row. A reload after a
+     * save keeps the old rows, with no loading row, until the new ones arrive, so the wait does not cover it.
+     */
     protected function getCmsTreeElement()
     {
         $this->getSession()->wait(
             5000,
-            "window.jQuery && window.jQuery('.cms-tree').length > 0"
+            "document.querySelector('.cms-tree-view .tree-view__list') !== null"
+            . " && document.querySelector('.cms-tree-view .tree-view__item--loading') === null"
         );
 
         $page = $this->getSession()->getPage();
-        $cms_tree_element = $page->find('css', '.cms-tree');
+        $cms_tree_element = $page->find('css', '.cms-tree-view .tree-view');
         Assert::assertNotNull($cms_tree_element, 'CMS tree not found');
 
         return $cms_tree_element;
@@ -463,25 +470,14 @@ SCRIPT
      */
     public function iExpandInTheTree($action, $nodeText)
     {
-        //Tries to find the first visible matched Node in the page
         $treeEl = $this->getCmsTreeElement();
         $treeNode = $treeEl->findLink($nodeText);
         Assert::assertNotNull($treeNode, sprintf('%s link not found', $nodeText));
-        $cssIcon = $treeNode->getParent()->getAttribute("class");
-        if ($action == "expand") {
-            //ensure it is collapsed
-            if (false === strpos($cssIcon ?? '', 'jstree-open')) {
-                $nodeIcon = $treeNode->getParent()->find('css', '.jstree-icon');
-                Assert::assertTrue($nodeIcon->isVisible(), "CMS node '$nodeText' not found");
-                $nodeIcon->click();
-            }
-        } else {
-            //ensure it is expanded
-            if (false === strpos($cssIcon ?? '', 'jstree-closed')) {
-                $nodeIcon = $treeNode->getParent()->find('css', '.jstree-icon');
-                Assert::assertTrue($nodeIcon->isVisible(), "CMS node '$nodeText' not found");
-                $nodeIcon->click();
-            }
+        $toggle = $treeNode->getParent()->find('xpath', 'button[contains(@class, "tree-view__toggle")]');
+        Assert::assertNotNull($toggle, sprintf('%s has no children to expand or collapse', $nodeText));
+        $isExpanded = $toggle->getAttribute('aria-expanded') === 'true';
+        if ($isExpanded !== ($action === 'expand')) {
+            $toggle->click();
         }
     }
 
