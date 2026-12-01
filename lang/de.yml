@@ -217,7 +217,7 @@ de:
   SilverStripe\ORM\FieldType\DBForeignKey:
     DROPDOWN_THRESHOLD_FALLBACK_MESSAGE: 'Zu viele Objekte; Standardfeld verwendet'
   SilverStripe\ORM\FieldType\DBString:
-    ELLIPSIS: ...
+    ELLIPSIS: '...'
   SilverStripe\ORM\Hierarchy:
     LIMITED_TITLE: 'Zu viele Kindelemente ({count})'
   SilverStripe\ORM\Hierarchy\Hierarchy:
