@@ -11,4 +11,9 @@ class TestFormRequestHandler extends FormRequestHandler
     {
         return new HTTPResponse('success', 200);
     }
+
+    public function myHandlerOnlyMethod(): HTTPResponse
+    {
+        return new HTTPResponse('handler', 200);
+    }
 }

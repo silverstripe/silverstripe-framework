@@ -14,6 +14,7 @@ use SilverStripe\Forms\FormAction;
 use SilverStripe\Forms\FormRequestHandler;
 use SilverStripe\Forms\PasswordField;
 use SilverStripe\Forms\Validation\RequiredFieldsValidator;
+use SilverStripe\Forms\Tests\FormRequestHandlerTest\ActionAllowingField;
 use SilverStripe\Forms\Tests\FormRequestHandlerTest\TestForm;
 use SilverStripe\Forms\Tests\FormRequestHandlerTest\TestFormRequestHandler;
 use SilverStripe\Forms\Tests\FormTest\ChildFieldManagerField;
@@ -129,12 +130,68 @@ class FormRequestHandlerTest extends SapphireTest
             'MaliciousTemplate' => 'ftp://attacker.example/evil.ss',
         ]);
         $request->setSession(new Session([]));
+        $statusCode = null;
         try {
             $handler->httpSubmission($request);
         } catch (HTTPResponse_Exception $e) {
-            $this->assertEquals(403, $e->getResponse()->getStatusCode());
+            $statusCode = $e->getResponse()->getStatusCode();
         }
+        $this->assertSame(403, $statusCode);
         $this->assertNull($form->getTemplate());
+    }
+
+    public static function provideHttpSubmissionWithFieldAllowedAction(): array
+    {
+        return [
+            'action that only the field has runs on the field' => [
+                'action' => 'myFieldAction',
+                'expectedStatus' => 200,
+            ],
+            'field cannot allow a form request handler method' => [
+                'action' => 'myHandlerOnlyMethod',
+                'expectedStatus' => 403,
+            ],
+            'field cannot allow a form method' => [
+                'action' => 'myFormOnlyMethod',
+                'expectedStatus' => 403,
+            ],
+        ];
+    }
+
+    #[DataProvider('provideHttpSubmissionWithFieldAllowedAction')]
+    public function testHttpSubmissionWithFieldAllowedAction(string $action, int $expectedStatus): void
+    {
+        $form = new TestForm(
+            Controller::curr(),
+            'Form',
+            new FieldList(new ActionAllowingField('MyField')),
+            new FieldList(new FormAction('mySubmitOnForm'))
+        );
+        $form->disableSecurityToken();
+        $handler = new TestFormRequestHandler($form);
+        $request = new HTTPRequest('POST', '/', null, ['action_' . $action => 1]);
+        $request->setSession(new Session([]));
+        try {
+            $response = $handler->httpSubmission($request);
+        } catch (HTTPResponse_Exception $e) {
+            $response = $e->getResponse();
+        }
+        $this->assertSame($expectedStatus, $response->getStatusCode());
+    }
+
+    public function testHandleRequestDoesNotRunHandlerMethodAllowedByField(): void
+    {
+        $form = new TestForm(
+            Controller::curr(),
+            'Form',
+            new FieldList(new ActionAllowingField('MyField')),
+            new FieldList(new FormAction('mySubmitOnForm'))
+        );
+        $handler = new TestFormRequestHandler($form);
+        $request = new HTTPRequest('GET', 'myHandlerOnlyMethod');
+        $request->setSession(new Session([]));
+        $response = $handler->handleRequest($request);
+        $this->assertSame(403, $response->getStatusCode());
     }
 
     public static function provideHandleField(): array
