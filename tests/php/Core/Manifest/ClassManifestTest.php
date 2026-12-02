@@ -3,9 +3,28 @@
 namespace SilverStripe\Core\Tests\Manifest;
 
 use Exception;
+use Psr\SimpleCache\CacheInterface;
+use SilverStripe\Core\Cache\CacheFactory;
 use SilverStripe\Core\Manifest\ClassManifest;
+use SilverStripe\Core\Tests\Manifest\ConditionalClasses\BaseClass;
+use SilverStripe\Core\Tests\Manifest\ConditionalClasses\DeclaredClass;
+use SilverStripe\Core\Tests\Manifest\ConditionalClasses\DeclaredInterface;
+use SilverStripe\Core\Tests\Manifest\ConditionalClasses\DeclaredTrait;
+use SilverStripe\Core\Tests\Manifest\ConditionalClasses\EarlyBoundClass;
+use SilverStripe\Core\Tests\Manifest\ConditionalClasses\InheritanceCycleA;
+use SilverStripe\Core\Tests\Manifest\ConditionalClasses\MarkerInterface;
+use SilverStripe\Core\Tests\Manifest\ConditionalClasses\ThrowingGuardClass;
+use SilverStripe\Core\Tests\Manifest\ConditionalClasses\UndeclaredClass;
+use SilverStripe\Core\Tests\Manifest\ConditionalClasses\UndeclaredClassChild;
+use SilverStripe\Core\Tests\Manifest\ConditionalClasses\UndeclaredEnum;
+use SilverStripe\Core\Tests\Manifest\ConditionalClasses\UndeclaredInterface;
+use SilverStripe\Core\Tests\Manifest\ConditionalClasses\UndeclaredInterfaceEnum;
+use SilverStripe\Core\Tests\Manifest\ConditionalClasses\UndeclaredInterfaceImplementor;
+use SilverStripe\Core\Tests\Manifest\ConditionalClasses\UndeclaredTrait;
 use SilverStripe\Dev\SapphireTest;
 use PHPUnit\Framework\Attributes\DataProvider;
+use Symfony\Component\Cache\Adapter\ArrayAdapter;
+use Symfony\Component\Cache\Psr16Cache;
 
 /**
  * Tests for the {@link ClassManifest} class.
@@ -228,5 +247,87 @@ class ClassManifestTest extends SapphireTest
         $this->expectException(Exception::class);
         $manifest = new ClassManifest(dirname(__FILE__) . '/fixtures/classmanifest_duplicates');
         $manifest->init();
+    }
+
+    /**
+     * @return array<string, array{class-string, bool}>
+     */
+    public static function providerTestListsOnlyItemsPhpDeclares(): array
+    {
+        return [
+            'guarded class whose guard passes' => [DeclaredClass::class, true],
+            'guarded class using a missing trait' => [UndeclaredClass::class, false],
+            'class whose guard throws' => [ThrowingGuardClass::class, false],
+            'guarded class that only extends a parent (e.g. DataObject): declared despite a failing guard' => [
+                EarlyBoundClass::class,
+                true,
+            ],
+            'guarded interface without parents: declared despite a failing guard' => [DeclaredInterface::class, true],
+            'guarded interface extending another interface' => [UndeclaredInterface::class, false],
+            'guarded trait using no other trait: declared despite a failing guard' => [DeclaredTrait::class, true],
+            'guarded trait using another trait' => [UndeclaredTrait::class, false],
+            'guarded enum' => [UndeclaredEnum::class, false],
+            'subclass of an undeclared class' => [UndeclaredClassChild::class, false],
+            'class implementing an undeclared interface' => [UndeclaredInterfaceImplementor::class, false],
+            'enum implementing an undeclared interface' => [UndeclaredInterfaceEnum::class, false],
+            'class in an inheritance cycle' => [InheritanceCycleA::class, false],
+        ];
+    }
+
+    #[DataProvider('providerTestListsOnlyItemsPhpDeclares')]
+    public function testListsOnlyItemsPhpDeclares(string $name, bool $isListed)
+    {
+        $manifest = $this->createConditionalManifest();
+
+        $this->assertSame($isListed, $manifest->getItemName($name) !== null);
+    }
+
+    public function testUndeclaredClassesAndTheirSubclassesAreNotListedAsDescendantsOrImplementors()
+    {
+        $manifest = $this->createConditionalManifest();
+        $expected = [strtolower(DeclaredClass::class) => DeclaredClass::class];
+
+        $this->assertSame($expected, $manifest->getDescendantsOf(BaseClass::class));
+        $this->assertSame($expected, $manifest->getImplementorsOf(MarkerInterface::class));
+    }
+
+    public function testReparsesFilesCachedWithoutConditionalFlag()
+    {
+        $cache = new Psr16Cache(new ArrayAdapter());
+        $path = dirname(__FILE__) . '/fixtures/classmanifest_conditional/module/classes/UndeclaredClass.php';
+        $cache->set('manifestFiles', [
+            'UndeclaredClass_php_' . md5_file($path) => [
+                'classes' => [
+                    UndeclaredClass::class => [
+                        'extends' => [BaseClass::class],
+                        'interfaces' => [MarkerInterface::class],
+                    ],
+                ],
+                'interfaces' => [],
+                'traits' => [],
+                'enums' => [],
+            ],
+        ]);
+        $cacheFactory = new class ($cache) implements CacheFactory {
+            public function __construct(private CacheInterface $cache)
+            {
+            }
+
+            public function create(string $service, array $params = []): CacheInterface
+            {
+                return $this->cache;
+            }
+        };
+
+        $classNames = $this->createConditionalManifest($cacheFactory)->getClassNames();
+
+        $this->assertNotContains(UndeclaredClass::class, $classNames);
+    }
+
+    private function createConditionalManifest(?CacheFactory $cacheFactory = null): ClassManifest
+    {
+        $manifest = new ClassManifest(dirname(__FILE__) . '/fixtures/classmanifest_conditional', $cacheFactory);
+        $manifest->init();
+        return $manifest;
     }
 }
