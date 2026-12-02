@@ -59,7 +59,6 @@ class ClassManifestVisitor extends NodeVisitorAbstract
             $this->classes[(string)$node->namespacedName] = [
                 'extends' => $extends,
                 'interfaces' => $interfaces,
-                'conditional' => $this->mayReturnEarly,
             ];
         } elseif ($node instanceof Node\Stmt\If_ || $node instanceof Node\Stmt\Return_) {
             // Any `if` counts, as ClassContentRemover can strip the `return` out of its body
@@ -67,7 +66,13 @@ class ClassManifestVisitor extends NodeVisitorAbstract
         } elseif ($node instanceof Node\Stmt\Trait_) {
             $this->traits[(string)$node->namespacedName] = [];
         } elseif ($this->includeEnums && $node instanceof Node\Stmt\Enum_) {
-            $this->enums[(string)$node->namespacedName] = [];
+            $interfaces = [];
+            foreach ($node->implements as $interface) {
+                $interfaces[] = (string)$interface;
+            }
+            $this->enums[(string)$node->namespacedName] = [
+                'interfaces' => $interfaces,
+            ];
         } elseif ($node instanceof Node\Stmt\Interface_) {
             $extends = [];
             foreach ($node->extends as $ancestor) {
@@ -101,5 +106,10 @@ class ClassManifestVisitor extends NodeVisitorAbstract
     public function getInterfaces()
     {
         return $this->interfaces;
+    }
+
+    public function mayReturnEarly(): bool
+    {
+        return $this->mayReturnEarly;
     }
 }

@@ -118,9 +118,9 @@ class ClassManifest
     protected $children = [];
 
     /**
-     * @var array<string, string>
+     * @var array<string, ClassManifestItem>
      */
-    private array $conditionalClasses = [];
+    private array $foundItems = [];
 
     /**
      * List of descendents for any class (direct + indirect children)
@@ -563,7 +563,7 @@ class ClassManifest
         $this->loadState([]);
         $this->roots = [];
         $this->children = [];
-        $this->conditionalClasses = [];
+        $this->foundItems = [];
 
         $finder = new ManifestFileFinder();
         $finder->setOptions([
@@ -575,7 +575,7 @@ class ClassManifest
             },
         ]);
         $finder->find($this->base);
-        $this->removeUndeclaredClasses();
+        $this->addItems($this->declaredItems());
 
         foreach ($this->roots as $root) {
             $this->coalesceDescendants($root);
@@ -623,6 +623,7 @@ class ClassManifest
             $interfaces = $data['interfaces'];
             $traits = $data['traits'];
             $enums = $data['enums'];
+            $conditional = $data['conditional'];
         } else {
             $changed = true;
             // Build from php file parser
@@ -641,16 +642,17 @@ class ClassManifest
             $interfaces = $this->getVisitor()->getInterfaces();
             $traits = $this->getVisitor()->getTraits();
             $enums = $this->getVisitor()->getEnums();
+            $conditional = $this->getVisitor()->mayReturnEarly();
         }
 
         // Merge raw class data into global list
         foreach ($classes as $className => $classInfo) {
             $lowerClassName = strtolower($className ?? '');
-            if (array_key_exists($lowerClassName, $this->classes ?? [])) {
+            if (($this->foundItems[$lowerClassName] ?? null)?->kind === 'class') {
                 throw new Exception(sprintf(
                     'There are two files containing the "%s" class: "%s" and "%s"',
                     $className,
-                    $this->classes[$lowerClassName],
+                    $this->foundItems[$lowerClassName]->path,
                     $pathname
                 ));
             }
@@ -663,59 +665,53 @@ class ClassManifest
                 continue;
             }
 
-            $this->classes[$lowerClassName] = $pathname;
-            $this->classNames[$lowerClassName] = $className;
-            if ($classInfo['conditional']) {
-                $this->conditionalClasses[$lowerClassName] = $className;
-            }
-
-            // Add to children
-            if ($classInfo['extends']) {
-                foreach ($classInfo['extends'] as $ancestor) {
-                    $lowerAncestor = strtolower($ancestor ?? '');
-                    if (!isset($this->children[$lowerAncestor])) {
-                        $this->children[$lowerAncestor] = [];
-                    }
-                    $this->children[$lowerAncestor][$lowerClassName] = $className;
-                }
-
-                // If the class extends a core class, add class to roots
-                if (strpos($ancestor, 'SilverStripe\\Control') === 0) {
-                    $this->roots[$lowerAncestor] = $ancestor;
-                }
-            } else {
-                $this->roots[$lowerClassName] = $className;
-            }
-
-            // Load interfaces
-            foreach ($classInfo['interfaces'] as $interface) {
-                $lowerInterface = strtolower($interface ?? '');
-                if (!isset($this->implementors[$lowerInterface])) {
-                    $this->implementors[$lowerInterface] = [];
-                }
-                $this->implementors[$lowerInterface][$lowerClassName] = $className;
-            }
+            $this->foundItems[$lowerClassName] = new ClassManifestItem(
+                $className,
+                $pathname,
+                'class',
+                $classInfo['extends'],
+                $classInfo['interfaces'],
+                $conditional,
+            );
         }
 
         // Merge all found interfaces into list
         foreach ($interfaces as $interfaceName => $interfaceInfo) {
             $lowerInterface = strtolower($interfaceName ?? '');
-            $this->interfaces[$lowerInterface] = $pathname;
-            $this->interfaceNames[$lowerInterface] = $interfaceName;
+            $this->foundItems[$lowerInterface] = new ClassManifestItem(
+                $interfaceName,
+                $pathname,
+                'interface',
+                $interfaceInfo['extends'],
+                [],
+                $conditional,
+            );
         }
 
         // Merge all traits
         foreach ($traits as $traitName => $traitInfo) {
             $lowerTrait = strtolower($traitName ?? '');
-            $this->traits[$lowerTrait] = $pathname;
-            $this->traitNames[$lowerTrait] = $traitName;
+            $this->foundItems[$lowerTrait] = new ClassManifestItem(
+                $traitName,
+                $pathname,
+                'trait',
+                [],
+                [],
+                $conditional,
+            );
         }
 
         // Merge all enums
         foreach ($enums as $enumName => $enumInfo) {
             $lowerEnum = strtolower($enumName ?? '');
-            $this->enums[$lowerEnum] = $pathname;
-            $this->enumNames[$lowerEnum] = $enumName;
+            $this->foundItems[$lowerEnum] = new ClassManifestItem(
+                $enumName,
+                $pathname,
+                'enum',
+                [],
+                $enumInfo['interfaces'],
+                $conditional,
+            );
         }
 
         // Save back to cache if configured
@@ -725,6 +721,7 @@ class ClassManifest
                 'interfaces' => $interfaces,
                 'traits' => $traits,
                 'enums' => $enums,
+                'conditional' => $conditional,
             ];
 
             $this->filesCache[$key] = $cache;
@@ -732,60 +729,110 @@ class ClassManifest
     }
 
     /**
-     * The manifest parses files without running them, so it also lists classes whose file
-     * returns before declaring them, e.g. when an optional dependency is missing.
-     * Their subclasses drop out of the descendant lists, as nothing links them to a root any more.
+     * Limits the manifest to the items PHP actually declares. Parsing alone also finds items
+     * whose file returns before declaring them, e.g. when an optional dependency is missing.
+     *
+     * @return array<string, ClassManifestItem>
      */
-    private function removeUndeclaredClasses(): void
+    private function declaredItems(): array
     {
-        if (!$this->conditionalClasses) {
-            return;
-        }
-
         // This manifest isn't necessarily registered with the ClassLoader yet,
         // so make its own items loadable while checking
         $autoloader = function (string $name): void {
-            $path = $this->getItemPath($name);
-            if ($path) {
-                require_once $path;
+            $item = $this->foundItems[strtolower($name)] ?? null;
+            if (!$item) {
+                return;
             }
+            // Early binding declares a class before its guard runs, but only once its parent is loaded
+            foreach ($item->supertypes() as $supertype) {
+                class_exists($supertype);
+            }
+            require_once $item->path;
         };
         spl_autoload_register($autoloader);
-        $undeclared = [];
-        foreach ($this->conditionalClasses as $lowerClassName => $className) {
-            try {
-                if (class_exists($className)) {
-                    continue;
-                }
-            } catch (Throwable) {
-                // Thrown when the parent class, an interface or a trait can't be found, or when the
-                // file's guard throws instead of returning: either way PHP doesn't declare the class
-            }
-            $undeclared[$lowerClassName] = $className;
-        }
+        $declared = array_filter($this->foundItems, $this->isDeclared(...));
         spl_autoload_unregister($autoloader);
+        return $declared;
+    }
 
-        if ($undeclared) {
-            $this->removeClasses($undeclared);
+    /**
+     * @param array<string, true> $subtypes
+     */
+    private function isDeclared(ClassManifestItem $item, array $subtypes = []): bool
+    {
+        $name = strtolower($item->name);
+        if (isset($subtypes[$name])) {
+            // Stops an inheritance cycle from recursing forever.
+            return false;
+        }
+
+        foreach ($item->supertypes() as $supertype) {
+            $supertypeItem = $this->foundItems[strtolower($supertype)] ?? null;
+            if ($supertypeItem && !$this->isDeclared($supertypeItem, $subtypes + [$name => true])) {
+                return false;
+            }
+        }
+
+        if (!$item->fileMayReturnEarly) {
+            return true;
+        }
+        try {
+            return class_exists($item->name) || interface_exists($item->name) || trait_exists($item->name);
+        } catch (Throwable) {
+            // Thrown when something the item uses can't be found, or when the file's guard
+            // throws instead of returning: either way PHP doesn't declare the item
+            return false;
         }
     }
 
     /**
-     * @param array<string, string> $classes
+     * Adds the items to the lists for their kind, and records what each class extends and
+     * implements, from which the descendant and implementor lists are built.
+     *
+     * @param array<string, ClassManifestItem> $items
      */
-    private function removeClasses(array $classes): void
+    private function addItems(array $items): void
     {
-        $this->classes = array_diff_key($this->classes, $classes);
-        $this->classNames = array_diff_key($this->classNames, $classes);
-        $this->roots = array_diff_key($this->roots, $classes);
-        $this->children = array_map(
-            fn (array $children) => array_diff_key($children, $classes),
-            $this->children
-        );
-        $this->implementors = array_filter(array_map(
-            fn (array $implementors) => array_diff_key($implementors, $classes),
-            $this->implementors
-        ));
+        foreach ($items as $lowerName => $item) {
+            [$paths, $names] = match ($item->kind) {
+                'class' => ['classes', 'classNames'],
+                'interface' => ['interfaces', 'interfaceNames'],
+                'trait' => ['traits', 'traitNames'],
+                'enum' => ['enums', 'enumNames'],
+            };
+            $this->{$paths}[$lowerName] = $item->path;
+            $this->{$names}[$lowerName] = $item->name;
+            if ($item->kind !== 'class') {
+                continue;
+            }
+
+            if ($item->extends) {
+                foreach ($item->extends as $ancestor) {
+                    $lowerAncestor = strtolower($ancestor ?? '');
+                    if (!isset($this->children[$lowerAncestor])) {
+                        $this->children[$lowerAncestor] = [];
+                    }
+                    $this->children[$lowerAncestor][$lowerName] = $item->name;
+                }
+
+                // Some Control classes extend a class outside the manifest, so no root
+                // would lead to their subclasses
+                // https://github.com/silverstripe/silverstripe-framework/issues/10892
+                if (str_starts_with($ancestor, 'SilverStripe\\Control')) {
+                    $this->roots[$lowerAncestor] = $ancestor;
+                }
+            } else {
+                $this->roots[$lowerName] = $item->name;
+            }
+
+            foreach ($item->interfaces as $interface) {
+                $lowerInterface = strtolower($interface ?? '');
+                if (!isset($this->implementors[$lowerInterface])) {
+                    $this->implementors[$lowerInterface] = [];
+                }
+                $this->implementors[$lowerInterface][$lowerName] = $item->name;
+            }
+        }
     }
 
     /**
@@ -876,12 +923,7 @@ class ClassManifest
                 return false;
             }
         }
-        // Detect entries cached before conditional classes were flagged
-        foreach ($data['classes'] as $classInfo) {
-            if (!isset($classInfo['conditional'])) {
-                return false;
-            }
-        }
-        return true;
+        // Detect entries cached before conditional files were flagged
+        return isset($data['conditional']);
     }
 }

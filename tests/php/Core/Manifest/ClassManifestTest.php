@@ -8,9 +8,19 @@ use SilverStripe\Core\Cache\CacheFactory;
 use SilverStripe\Core\Manifest\ClassManifest;
 use SilverStripe\Core\Tests\Manifest\ConditionalClasses\BaseClass;
 use SilverStripe\Core\Tests\Manifest\ConditionalClasses\DeclaredClass;
+use SilverStripe\Core\Tests\Manifest\ConditionalClasses\DeclaredInterface;
+use SilverStripe\Core\Tests\Manifest\ConditionalClasses\DeclaredTrait;
+use SilverStripe\Core\Tests\Manifest\ConditionalClasses\EarlyBoundClass;
+use SilverStripe\Core\Tests\Manifest\ConditionalClasses\InheritanceCycleA;
 use SilverStripe\Core\Tests\Manifest\ConditionalClasses\MarkerInterface;
 use SilverStripe\Core\Tests\Manifest\ConditionalClasses\ThrowingGuardClass;
 use SilverStripe\Core\Tests\Manifest\ConditionalClasses\UndeclaredClass;
+use SilverStripe\Core\Tests\Manifest\ConditionalClasses\UndeclaredClassChild;
+use SilverStripe\Core\Tests\Manifest\ConditionalClasses\UndeclaredEnum;
+use SilverStripe\Core\Tests\Manifest\ConditionalClasses\UndeclaredInterface;
+use SilverStripe\Core\Tests\Manifest\ConditionalClasses\UndeclaredInterfaceEnum;
+use SilverStripe\Core\Tests\Manifest\ConditionalClasses\UndeclaredInterfaceImplementor;
+use SilverStripe\Core\Tests\Manifest\ConditionalClasses\UndeclaredTrait;
 use SilverStripe\Dev\SapphireTest;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Symfony\Component\Cache\Adapter\ArrayAdapter;
@@ -239,13 +249,37 @@ class ClassManifestTest extends SapphireTest
         $manifest->init();
     }
 
-    public function testRemovesConditionalClassesThatPhpDoesNotDeclare()
+    /**
+     * @return array<string, array{class-string, bool}>
+     */
+    public static function providerTestListsOnlyItemsPhpDeclares(): array
     {
-        $classNames = $this->createConditionalManifest()->getClassNames();
+        return [
+            'guarded class whose guard passes' => [DeclaredClass::class, true],
+            'guarded class using a missing trait' => [UndeclaredClass::class, false],
+            'class whose guard throws' => [ThrowingGuardClass::class, false],
+            'guarded class that only extends a parent (e.g. DataObject): declared despite a failing guard' => [
+                EarlyBoundClass::class,
+                true,
+            ],
+            'guarded interface without parents: declared despite a failing guard' => [DeclaredInterface::class, true],
+            'guarded interface extending another interface' => [UndeclaredInterface::class, false],
+            'guarded trait using no other trait: declared despite a failing guard' => [DeclaredTrait::class, true],
+            'guarded trait using another trait' => [UndeclaredTrait::class, false],
+            'guarded enum' => [UndeclaredEnum::class, false],
+            'subclass of an undeclared class' => [UndeclaredClassChild::class, false],
+            'class implementing an undeclared interface' => [UndeclaredInterfaceImplementor::class, false],
+            'enum implementing an undeclared interface' => [UndeclaredInterfaceEnum::class, false],
+            'class in an inheritance cycle' => [InheritanceCycleA::class, false],
+        ];
+    }
 
-        $this->assertNotContains(UndeclaredClass::class, $classNames);
-        $this->assertNotContains(ThrowingGuardClass::class, $classNames);
-        $this->assertContains(DeclaredClass::class, $classNames);
+    #[DataProvider('providerTestListsOnlyItemsPhpDeclares')]
+    public function testListsOnlyItemsPhpDeclares(string $name, bool $isListed)
+    {
+        $manifest = $this->createConditionalManifest();
+
+        $this->assertSame($isListed, $manifest->getItemName($name) !== null);
     }
 
     public function testUndeclaredClassesAndTheirSubclassesAreNotListedAsDescendantsOrImplementors()
