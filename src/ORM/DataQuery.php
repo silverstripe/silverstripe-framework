@@ -14,6 +14,7 @@ use SilverStripe\Core\Injector\Injector;
 use SilverStripe\Core\Resettable;
 use SilverStripe\Dev\Deprecation;
 use SilverStripe\ORM\Connect\Query;
+use SilverStripe\ORM\FieldType\DBComposite;
 use SilverStripe\ORM\FieldType\DBField;
 use SilverStripe\ORM\Queries\SQLConditionGroup;
 use SilverStripe\ORM\Queries\SQLSelect;
@@ -683,6 +684,9 @@ class DataQuery implements Resettable
     /**
      * Update the SELECT clause of the query with the columns from the given table
      *
+     * Columns that an ancestor's table also has are not selected from this table, as the ancestor's column
+     * has already been selected and every record with a row in this table also has a row in the ancestor's.
+     *
      * @param SQLSelect $query
      * @param string $tableClass Class to select from
      * @param array $columns
@@ -694,6 +698,7 @@ class DataQuery implements Resettable
         $databaseFields = $schema->databaseFields($tableClass, false);
         $compositeFields = $schema->compositeFields($tableClass, false);
         $tableName = $schema->tableName($tableClass);
+        $columnsInAncestorTable = [];
         unset($databaseFields['ID']);
         foreach ($databaseFields as $k => $v) {
             if ((is_null($columns) || in_array($k, $columns ?? [])) && !isset($compositeFields[$k])) {
@@ -701,6 +706,12 @@ class DataQuery implements Resettable
                 $expressionForField = $query->expressionForField($k);
                 $quotedField = $schema->sqlColumnForField($tableClass, $k);
                 if ($expressionForField) {
+                    // Adding this column to the CASE for colliding fields would add a branch that is never chosen,
+                    // as the ancestor's branch matches every record that has a row in this table
+                    if ($this->isColumnInAncestorTable($tableClass, $k)) {
+                        $columnsInAncestorTable[$k] = true;
+                        continue;
+                    }
                     if (!isset($this->collidingFields[$k])) {
                         $this->collidingFields[$k] = [$expressionForField];
                     }
@@ -719,10 +730,27 @@ class DataQuery implements Resettable
         foreach ($compositeFields as $k => $v) {
             if ((is_null($columns) || in_array($k, $columns ?? [])) && $v && $this->shouldAddToQuery($v)) {
                 $dbO = Injector::inst()->create($v, $k);
+                // DBComposite::addToQuery() would replace the ancestor's columns with this table's
+                if ($columnsInAncestorTable && $dbO instanceof DBComposite) {
+                    foreach (array_keys($dbO->compositeDatabaseFields()) as $suffix) {
+                        if (isset($columnsInAncestorTable[$k . $suffix])) {
+                            continue 2;
+                        }
+                    }
+                }
                 $dbO->setTable($tableName);
                 $dbO->addToQuery($query);
             }
         }
+    }
+
+    /**
+     * Check whether the table of an ancestor of the given class has the given column
+     */
+    private function isColumnInAncestorTable(string $tableClass, string $column): bool
+    {
+        $parentClass = get_parent_class($tableClass);
+        return $parentClass && DataObject::getSchema()->classForField($parentClass, $column) !== null;
     }
 
     /**
