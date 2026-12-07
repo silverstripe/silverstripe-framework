@@ -40,6 +40,7 @@ use SilverStripe\Model\List\ArrayList;
 use SilverStripe\ORM\Tests\DataListTest\ChildModel;
 use SilverStripe\ORM\Tests\DataListTest\ParentModel;
 use SilverStripe\ORM\Tests\DataListTest\SeparateModel;
+use SilverStripe\ORM\Tests\DataListTest\PrepopulateCachesExtension;
 
 class DataListTest extends SapphireTest
 {
@@ -3588,5 +3589,63 @@ class DataListTest extends SapphireTest
             }
         }
         $this->assertCount($numExpected, $result, 'contents: ' . implode(', ', $result));
+    }
+
+    public static function providePrepopulateCachesIds(): array
+    {
+        return [
+            'first page' => [3, 0],
+            'second page' => [3, 3],
+            'last page' => [4, 6],
+        ];
+    }
+
+    #[DataProvider('providePrepopulateCachesIds')]
+    public function testPrepopulateCachesUsesTheRecordsOfALimitedList(int $limit, int $offset): void
+    {
+        $list = $this->teamsSortedAgainstTheirIDs()->limit($limit, $offset);
+
+        $this->assertSame($list->column('ID'), $this->prepopulatedIDs($list));
+    }
+
+    public function testPrepopulateCachesUsesEveryRecordOfAnUnlimitedList(): void
+    {
+        $list = $this->teamsSortedAgainstTheirIDs();
+        $expected = $list->column('ID');
+        $actual = $this->prepopulatedIDs($list);
+        sort($expected);
+        sort($actual);
+
+        $this->assertSame($expected, $actual);
+    }
+
+    /**
+     * Ten teams whose titles sort in the opposite order to their IDs, so a limited list holds
+     * different records with and without its sort
+     */
+    private function teamsSortedAgainstTheirIDs(): DataList
+    {
+        $ids = [];
+        foreach (range(10, 1) as $number) {
+            $ids[] = Team::create(['Title' => sprintf('Prepopulate %02d', $number)])->write();
+        }
+        // Filtering by ID returns rows in ID order unless the list is sorted
+        return Team::get()->byIDs($ids)->sort('Title');
+    }
+
+    /**
+     * @return array<int, int> The IDs the list passes to onPrepopulateCaches()
+     */
+    private function prepopulatedIDs(DataList $list): array
+    {
+        DataList::add_extension(PrepopulateCachesExtension::class);
+        try {
+            PrepopulateCachesExtension::$ids = [];
+            // A new list picks up the extension; the query is unchanged
+            DataList::create($list->dataClass())->setDataQuery($list->dataQuery())->prepopulateCaches();
+            return array_map('intval', PrepopulateCachesExtension::$ids);
+        } finally {
+            DataList::remove_extension(PrepopulateCachesExtension::class);
+        }
     }
 }

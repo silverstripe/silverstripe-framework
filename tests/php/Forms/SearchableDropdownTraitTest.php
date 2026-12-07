@@ -52,6 +52,33 @@ class SearchableDropdownTraitTest extends SapphireTest
         $this->assertSame($expected, $actual);
     }
 
+    public static function provideSearchRespectsSourceList(): array
+    {
+        return [
+            'single' => [SearchableDropdownField::class],
+            'multi' => [SearchableMultiDropdownField::class],
+        ];
+    }
+
+    #[DataProvider('provideSearchRespectsSourceList')]
+    public function testSearchRespectsSourceList(string $fieldClass): void
+    {
+        $excluded = $this->objFromFixture(Team::class, 'team02');
+        $source = Team::get()->exclude('ID', $excluded->ID);
+        $field = new $fieldClass('MyField', 'MyField', $source);
+        $field->setIsLazyLoaded(true);
+        $request = new HTTPRequest('GET', 'someurl', ['term' => 'Team']);
+        $request->addHeader('X-SecurityID', SecurityToken::getSecurityID());
+        $response = $field->search($request);
+        $this->assertSame(200, $response->getStatusCode());
+        $actual = json_decode($response->getBody(), true);
+        $expected = [
+            ['value' => $this->idFromFixture(Team::class, 'team01'), 'label' => 'Team 01'],
+            ['value' => $this->idFromFixture(Team::class, 'team03'), 'label' => 'Team 03'],
+        ];
+        $this->assertSame($expected, $actual);
+    }
+
     public function testSearchNoCsrfToken(): void
     {
         $field = new SearchableDropdownField('MyField', 'MyField', Team::get());

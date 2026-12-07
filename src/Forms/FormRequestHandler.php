@@ -300,12 +300,9 @@ class FormRequestHandler extends RequestHandler
             }
         }
 
-            // Always allow actions on fields
-        $field = $this->checkFieldsForAction($this->form->Fields(), $action);
-        if ($field && $field->checkAccessAction($action)) {
-            return true;
-        }
-
+        // Don't fall back to a form field's allowed_actions here. This method controls access to methods on
+        // this handler and its form, and a field's allowed_actions only grant access to that field's own methods.
+        // Field actions are checked separately in checkFieldsForAction().
         return false;
     }
 
