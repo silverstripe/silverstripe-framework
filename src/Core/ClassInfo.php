@@ -269,13 +269,32 @@ class ClassInfo implements Flushable
     }
 
     /**
+     * Get the classes that directly implement an interface.
+     * Use allImplementorsOf() to also include subclasses, and classes that implement an interface which extends it.
+     *
+     * Only includes classes in the class manifest, which excludes built-in PHP classes
+     * and classes that are not in a module.
+     *
      * @param string $interfaceName
      * @return array A self-keyed array of class names with lowercase keys and correct-case values.
-     * Note that this is only available with Silverstripe classes and not built-in PHP classes.
      */
     public static function implementorsOf($interfaceName)
     {
         return ClassLoader::inst()->getManifest()->getImplementorsOf($interfaceName);
+    }
+
+    /**
+     * Get the classes that implement an interface, directly or indirectly.
+     * This includes subclasses, and classes that implement an interface which extends it.
+     *
+     * Only includes classes in the class manifest, which excludes built-in PHP classes
+     * and classes that are not in a module.
+     *
+     * @return array A self-keyed array of class names with lowercase keys and correct-case values.
+     */
+    public static function allImplementorsOf(string $interfaceName): array
+    {
+        return ClassLoader::inst()->getManifest()->getAllImplementorsOf($interfaceName);
     }
 
     /**
