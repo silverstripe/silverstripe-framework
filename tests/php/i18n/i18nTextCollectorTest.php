@@ -2,11 +2,13 @@
 
 namespace SilverStripe\i18n\Tests;
 
+use PHPUnit\Framework\Attributes\DataProvider;
 use SilverStripe\Assets\Filesystem;
 use SilverStripe\Core\Manifest\ModuleLoader;
 use SilverStripe\Core\Manifest\ModuleManifest;
 use SilverStripe\Core\Path;
 use SilverStripe\Dev\Exceptions\ExpectedNoticeException;
+use SilverStripe\Dev\Exceptions\ExpectedWarningException;
 use SilverStripe\Dev\SapphireTest;
 use SilverStripe\i18n\i18n;
 use SilverStripe\i18n\Messages\YamlWriter;
@@ -424,7 +426,7 @@ namespace SilverStripe\Framework\Core;
 
 use SilverStripe\ORM\DataObject;
 
-class MyTrait extends Base implements SomeService {
+trait MyTrait {
     public function getNewLines(\$class) {
         if (
             !is_subclass_of(\$class, DataObject::class)
@@ -1055,5 +1057,287 @@ PHP;
         PHP;
         $collectedTranslatables = $c->collectFromCode($php, null, $mymodule);
         $this->assertEmpty($collectedTranslatables);
+    }
+
+    public static function provideCollectFromCode(): array
+    {
+        return [
+            'comments and strings are ignored' => [
+                'php' => <<<'PHP'
+                // _t('Test.LINECOMMENT', 'Line comment');
+                /* _t('Test.BLOCKCOMMENT', 'Block comment'); */
+                $text = "_t('Test.INSTRING', 'In string')";
+                _t('Test.REAL', 'Real');
+                PHP,
+                'expected' => [
+                    'Test.REAL' => 'Real',
+                ],
+            ],
+            'static calls to i18n::_t()' => [
+                'php' => <<<'PHP'
+                <?php
+                namespace App;
+                use SilverStripe\i18n\i18n;
+                class Foo {
+                    public function bar() {
+                        i18n::_t('Test.STATIC', 'Static call');
+                        \SilverStripe\i18n\i18n::_t('Test.STATICFQ', 'Static call fully qualified');
+                    }
+                }
+                PHP,
+                'expected' => [
+                    'Test.STATIC' => 'Static call',
+                    'Test.STATICFQ' => 'Static call fully qualified',
+                ],
+            ],
+            'other function name forms' => [
+                'php' => <<<'PHP'
+                \_t('Test.FQFUNCTION', 'Fully qualified function');
+                _T('Test.UPPERCASE', 'Upper case function');
+                PHP,
+                'expected' => [
+                    'Test.FQFUNCTION' => 'Fully qualified function',
+                    'Test.UPPERCASE' => 'Upper case function',
+                ],
+            ],
+            'methods named _t on other classes are ignored' => [
+                'php' => <<<'PHP'
+                $this->_t('Test.METHOD', 'Method call');
+                $obj?->_t('Test.NULLSAFE', 'Nullsafe method call');
+                Other::_t('Test.OTHERCLASS', 'Other class');
+                PHP,
+                'expected' => [],
+            ],
+            'class name inside a trait is not known' => [
+                'php' => <<<'PHP'
+                <?php
+                namespace SilverStripe\Framework\Core;
+                trait MyTrait {
+                    public function a() { return _t(__CLASS__ . '.MAGIC', 'Magic class'); }
+                    public function b() { return _t(self::class . '.SELF', 'Self class'); }
+                    public function c() { return _t(MyTrait::class . '.NAMED', 'Named trait'); }
+                }
+                PHP,
+                'expected' => [
+                    'SilverStripe\Framework\Core\MyTrait.NAMED' => 'Named trait',
+                ],
+            ],
+            'class name inside an anonymous class is not known' => [
+                'php' => <<<'PHP'
+                <?php
+                namespace App;
+                class Outer {
+                    public function a() {
+                        return new class {
+                            public function b() { return _t(__CLASS__ . '.ANON', 'Anonymous'); }
+                        };
+                    }
+                    public function c() { return _t(__CLASS__ . '.AFTERANON', 'After anonymous'); }
+                }
+                PHP,
+                'expected' => [
+                    'App\Outer.AFTERANON' => 'After anonymous',
+                ],
+            ],
+            'multiple classes in one file' => [
+                'php' => <<<'PHP'
+                <?php
+                namespace App;
+                class First {
+                    public function a() { return _t(__CLASS__ . '.FIRST', 'First'); }
+                }
+                class Second {
+                    public function a() { return _t(__CLASS__ . '.SECOND', 'Second'); }
+                }
+                PHP,
+                'expected' => [
+                    'App\First.FIRST' => 'First',
+                    'App\Second.SECOND' => 'Second',
+                ],
+            ],
+            'complex injection and comment arguments' => [
+                'php' => <<<'PHP'
+                <?php
+                namespace App;
+                class Foo {
+                    public function a($x) {
+                        return _t(Foo::class . '.NESTEDARRAY', 'Nested {a} {b}', ['a' => $x['a'], 'b' => $x['b']]);
+                    }
+                    public function b($x) {
+                        return _t(Foo::class . '.FUNCTIONCALL', 'Count {count} {list}', array('count' => sizeof($x), 'list' => $x));
+                    }
+                    public function c() {
+                        return _t(Foo::class . '.STATICCLASS', 'Class {class}', ['class' => static::class], sprintf('%s', static::class));
+                    }
+                }
+                PHP,
+                'expected' => [
+                    'App\Foo.FUNCTIONCALL' => 'Count {count} {list}',
+                    'App\Foo.NESTEDARRAY' => 'Nested {a} {b}',
+                    'App\Foo.STATICCLASS' => 'Class {class}',
+                ],
+            ],
+            'comment after an injection variable' => [
+                'php' => <<<'PHP'
+                $args = ['name' => $name];
+                _t('Test.VARINJECTION', 'Hello {name}', $args, 'Greeting');
+                PHP,
+                'expected' => [
+                    'Test.VARINJECTION' => [
+                        'default' => 'Hello {name}',
+                        'comment' => 'Greeting',
+                    ],
+                ],
+            ],
+            'expression that errors when evaluated' => [
+                'php' => <<<'PHP'
+                $unit = 'kb';
+                _t('Test.BADEXPRESSION', 'Size', $unit / 1024);
+                PHP,
+                'expected' => [
+                    'Test.BADEXPRESSION' => 'Size',
+                ],
+            ],
+            'file with a shebang line' => [
+                'php' => <<<'PHP'
+                #!/usr/bin/env php
+                <?php
+                _t('Test.SHEBANG', 'Shebang');
+                PHP,
+                'expected' => [
+                    'Test.SHEBANG' => 'Shebang',
+                ],
+            ],
+            'file that starts with HTML' => [
+                'php' => <<<'PHP'
+                <!DOCTYPE html>
+                <p><?php echo _t('Test.HTMLFIRST', 'HTML first'); ?></p>
+                <p><?= _t('Test.SHORTECHO', 'Short echo') ?></p>
+                PHP,
+                'expected' => [
+                    'Test.HTMLFIRST' => 'HTML first',
+                    'Test.SHORTECHO' => 'Short echo',
+                ],
+            ],
+            'heredoc and nowdoc' => [
+                'php' => <<<'PHP'
+                _t('Test.HEREDOC', <<<TXT
+                Heredoc text
+                TXT);
+                _t('Test.NOWDOC', <<<'TXT'
+                Nowdoc text
+                TXT);
+                PHP,
+                'expected' => [
+                    'Test.HEREDOC' => 'Heredoc text',
+                    'Test.NOWDOC' => 'Nowdoc text',
+                ],
+            ],
+            'variables are scoped to their function' => [
+                'php' => <<<'PHP'
+                <?php
+                class Foo {
+                    public function a() {
+                        $text = 'From a';
+                        return _t('Test.SAMEMETHOD', $text);
+                    }
+                    public function b() {
+                        return _t('Test.OTHERMETHOD', $text);
+                    }
+                    public function c() {
+                        $text = 'From c';
+                        return function () use ($text) {
+                            return _t('Test.CLOSUREUSE', $text);
+                        };
+                    }
+                }
+                PHP,
+                'expected' => [
+                    'Test.CLOSUREUSE' => 'From c',
+                    'Test.SAMEMETHOD' => 'From a',
+                ],
+            ],
+            'variable reassigned to an unknown value' => [
+                'php' => <<<'PHP'
+                $text = 'Original';
+                $text = getText();
+                _t('Test.REASSIGNED', $text);
+                PHP,
+                'expected' => [],
+            ],
+            'variable as key' => [
+                'php' => <<<'PHP'
+                $key = 'Test.VARIABLEKEY';
+                _t($key, 'Variable key');
+                PHP,
+                'expected' => [
+                    'Test.VARIABLEKEY' => 'Variable key',
+                ],
+            ],
+        ];
+    }
+
+    #[DataProvider('provideCollectFromCode')]
+    public function testCollectFromCode(string $php, array $expected): void
+    {
+        $c = i18nTextCollector::create();
+        $c->setWarnOnEmptyDefault(false);
+        $mymodule = ModuleLoader::inst()->getManifest()->getModule('i18ntestmodule');
+        $this->assertEquals($expected, $c->collectFromCode($php, null, $mymodule));
+    }
+
+    public static function provideCollectFromCodeInvalidKey(): array
+    {
+        return [
+            'empty key' => [
+                'php' => "_t('', 'Default');",
+                'key' => '',
+            ],
+            'no entity name' => [
+                'php' => "_t('Test.', 'Default');",
+                'key' => 'Test.',
+            ],
+            'no class name' => [
+                'php' => "_t('.KEY', 'Default');",
+                'key' => '.KEY',
+            ],
+            '__TRAIT__ outside of a trait' => [
+                'php' => <<<'PHP'
+                <?php
+                namespace SilverStripe\Framework\Core;
+                class MyClass {
+                    public function getNewLines() {
+                        return _t(__TRAIT__ . '.NEWLINES', 'New Lines');
+                    }
+                }
+                PHP,
+                'key' => '.NEWLINES',
+            ],
+        ];
+    }
+
+    #[DataProvider('provideCollectFromCodeInvalidKey')]
+    public function testCollectFromCodeInvalidKey(string $php, string $key): void
+    {
+        $this->enableErrorHandler();
+        $c = i18nTextCollector::create();
+        $mymodule = ModuleLoader::inst()->getManifest()->getModule('i18ntestmodule');
+        $this->expectException(ExpectedWarningException::class);
+        $this->expectExceptionMessage("Invalid localisation key \"{$key}\" in MyFile.php");
+        $c->collectFromCode($php, 'MyFile.php', $mymodule);
+    }
+
+    public function testCollectFromCodeSyntaxError(): void
+    {
+        $this->enableErrorHandler();
+        $c = i18nTextCollector::create();
+        $mymodule = ModuleLoader::inst()->getManifest()->getModule('i18ntestmodule');
+        $php = <<<'PHP'
+        _t('Test.BEFOREERROR', 'Before error');
+        function (
+        PHP;
+        $this->expectException(ExpectedWarningException::class);
+        $this->expectExceptionMessage('Could not parse');
+        $c->collectFromCode($php, 'MyFile.php', $mymodule);
     }
 }

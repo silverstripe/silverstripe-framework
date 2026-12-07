@@ -3,7 +3,6 @@
 namespace SilverStripe\i18n\TextCollection;
 
 use Exception;
-use LogicException;
 use SilverStripe\Core\ClassInfo;
 use SilverStripe\Core\Config\Config;
 use SilverStripe\Core\Extension;
@@ -14,6 +13,11 @@ use SilverStripe\Core\Manifest\ModuleLoader;
 use SilverStripe\Core\Path;
 use SilverStripe\Dev\Debug;
 use SilverStripe\Control\Director;
+use PhpParser\Error;
+use PhpParser\NodeTraverser;
+use PhpParser\NodeVisitor\NameResolver;
+use PhpParser\Parser as PhpCodeParser;
+use PhpParser\ParserFactory;
 use ReflectionClass;
 use SilverStripe\Forms\FormField;
 use SilverStripe\i18n\i18n;
@@ -106,6 +110,8 @@ class i18nTextCollector
      * @var array
      */
     private $modulesAndThemes;
+
+    private ?PhpCodeParser $phpParser = null;
 
     /**
      * @param $locale
@@ -597,317 +603,56 @@ class i18nTextCollector
         // Get "namespace" either from $fileName or $module fallback
         $namespace = $fileName ? basename($fileName) : $module->getName();
 
-        $usedFQCNs = [];
+        // Code without an opening tag is parsed as PHP code, not as inline HTML
+        if (!str_contains($content ?? '', '<?')) {
+            $content = "<?php\n" . $content;
+        }
+
+        $this->phpParser ??= (new ParserFactory())->createForNewestSupportedVersion();
+        $source = $fileName ?: $module->getName();
+        try {
+            $statements = $this->phpParser->parse($content);
+        } catch (Error $e) {
+            trigger_error(
+                "Could not parse {$source} to collect localisation strings: {$e->getMessage()}",
+                E_USER_WARNING
+            );
+            return [];
+        }
+
+        $visitor = new TranslatableCallVisitor();
+        $traverser = new NodeTraverser(new NameResolver(), $visitor);
+        $traverser->traverse($statements);
+
         $entities = [];
-
-        $tokens = token_get_all("<?php\n" . $content);
-        $lines = explode("\n", str_replace("\r\n", "\n", $content));
-        $inTransFn = false;
-        $inConcat = false;
-        $inNamespace = false;
-        $inClass = false; // after `class` but before `{`
-        $inUse = false; // pulling in classes from other namespaces
-        $inArrayClosedBy = false; // Set to the expected closing token, or false if not in array
-        $inSelf = false; // Tracks progress of collecting i18nTextCollector::class
-        $currentEntity = [];
-        $currentNameSpace = []; // The actual namespace for the current class
-        $currentClass = []; // Class components
-        $previousToken = null;
-        $thisToken = null; // used to populate $previousToken on next iteration
-        $potentialClassName = null;
-        $currentUse = null;
-        $currentUseAlias = null;
-        $inVar = null; // Tracks string variables
-        $inVarConcat =  false; // Track if we do things $x .= 'my str'
-        $inVarText = ''; // Tracks the content of the current string variable
-        $stringVariables = []; // Store all string variables by name
-        foreach ($tokens as $token) {
-            // Shuffle last token to $lastToken
-            $previousToken = $thisToken;
-            $thisToken = $token;
-
-            // Track string variables
-            // Store when reaching end of statement if we have content
-            if ($token === ";" && $inVar) {
-                if (strlen($inVarText) > 0) {
-                    if ($inVarConcat && isset($stringVariables[$inVar])) {
-                        $stringVariables[$inVar] .= $inVarText;
-                    } else {
-                        $stringVariables[$inVar] = $inVarText;
-                    }
-                }
-                $inVar = null;
-                $inVarConcat = false;
-            }
-            // End track string variables
-
-            // Not all tokens are returned as an array.
-            // If a token is not variable, but instead it is one particular constant string, it is returned as a string instead.
-            // You don't get a line number.
-            // This is the case for braces( "{", "}"), parentheses ("(", ")"), brackets ("[", "]"), comma (","), semi-colon (";")...
-            if (is_array($token)) {
-                list($id, $text, $lineNo) = $token;
-                // minus 2 is used so the the line we get corresponds with what number token_get_all() returned
-                $line = $lines[$lineNo - 2] ?? '';
-
-                // Ignore whitespace
-                if ($id === T_WHITESPACE) {
-                    continue;
-                }
-
-                // Track string variables
-                if (!$inTransFn) {
-                    if ($id === T_CONCAT_EQUAL && $inVar) {
-                        $inVarConcat = true;
-                    }
-                    if ($id === T_VARIABLE) {
-                        $inVar = $text;
-                        $inVarText = '';
-                        continue;
-                    }
-                    if ($id === T_CONSTANT_ENCAPSED_STRING && $inVar !== null && $text !== null) {
-                        // We need to call process strings because $text is like 'my' or 'string' or "my" or "string"
-                        // This can be called multiple time, eg: $str = 'my' . 'string';
-                        $inVarText .= $this->processString($text);
-                        continue;
-                    }
-                }
-                // End track string variables
-
-                // Collect use statements so we can get fully qualified class names
-                // Note that T_USE will match both use statements and anonymous functions with the "use" keyword
-                // e.g. $func = function () use ($var) { ... };
-                if ($id === T_USE && !preg_match('#use *\(#', $line)) {
-                    $inUse = true;
-                    $currentUse = [];
-                    continue;
-                }
-
-                if ($inUse) {
-                    // PHP 8.0+
-                    if (defined('T_NAME_QUALIFIED') && $id === T_NAME_QUALIFIED) {
-                        $currentUse[] = $text;
-                        $text = explode('\\', $text);
-                        $currentUseAlias = end($text);
-                        continue;
-                    }
-                    // PHP 7.4 or an alias declaration
-                    if ($id === T_STRING) {
-                        // Only add to the FQCN if it's the first string or comes after a namespace separator
-                        if (empty($currentUse) || (is_array($previousToken) && $previousToken[0] === T_NS_SEPARATOR)) {
-                            $currentUse[] = $text;
-                        }
-                        // The last part of the use statement is always the alias or the actual class name
-                        $currentUseAlias = $text;
-                        continue;
-                    }
-                }
-
-                // Check class
-                if ($id === T_NAMESPACE) {
-                    $inNamespace = true;
-                    $currentClass = [];
-                    $currentNameSpace = [];
-                    continue;
-                }
-                if ($inNamespace && ($id === T_STRING || (defined('T_NAME_QUALIFIED') && $id === T_NAME_QUALIFIED))) {
-                    $currentClass[] = $text;
-                    $currentNameSpace[] = $text;
-                    continue;
-                }
-
-                // This could be a ClassName::class declaration
-                if ($id === T_DOUBLE_COLON && is_array($previousToken) && $previousToken[0] === T_STRING) {
-                    $prevString = $previousToken[1];
-                    if (!in_array($prevString, ['self', 'static', 'parent'])) {
-                        $potentialClassName = $prevString;
-                    }
-                }
-
-                // Check class and trait
-                if ($id === T_CLASS || $id === T_TRAIT) {
-                    // Skip if previous token was '::'. E.g. 'Object::class'
-                    if (is_array($previousToken) && $previousToken[0] === T_DOUBLE_COLON) {
-                        if ($inSelf) {
-                            // Handle i18nTextCollector::class by allowing logic further down
-                            // for __CLASS__/__TRAIT__ to handle an array of class parts
-                            $id = $id === T_TRAIT ? T_TRAIT_C : T_CLASS_C;
-                            $inSelf = false;
-                        } elseif ($potentialClassName) {
-                            $id = T_CONSTANT_ENCAPSED_STRING;
-                            if (array_key_exists($potentialClassName, $usedFQCNs)) {
-                                // Handle classes that we explicitly know about from use statements
-                                $text = "'" . $usedFQCNs[$potentialClassName] . "'";
-                            } else {
-                                // Assume the class is in the current namespace
-                                $potentialFQCN = [...$currentNameSpace, $potentialClassName];
-                                $text = "'" . implode('\\', $potentialFQCN) . "'";
-                            }
-                        } else {
-                            // Don't handle other ::class definitions. We can't determine which
-                            // class was invoked, so parent::class is not possible at this point.
-                            continue;
-                        }
-                    } else {
-                        $inClass = true;
-                        continue;
-                    }
-                } elseif (is_array($previousToken) && $previousToken[0] === T_DOUBLE_COLON) {
-                    // We had a potential class but it turns out it was probably a method call.
-                    $potentialClassName = null;
-                }
-
-                if ($inClass && $id === T_STRING) {
-                    $currentClass[] = $text;
-                    $inClass = false;
-                    continue;
-                }
-
-                // Suppress tokenisation within array
-                if ($inTransFn && !$inArrayClosedBy && $id == T_ARRAY) {
-                    $inArrayClosedBy = ')'; // Array will close with this element
-                    continue;
-                }
-
-                // Start definition
-                if ($id == T_STRING && $text == '_t') {
-                    $inTransFn = true;
-                    continue;
-                }
-
-                // Skip rest of processing unless we are in a translation, and not inside a nested array
-                if (!$inTransFn || $inArrayClosedBy) {
-                    continue;
-                }
-
-                // Allow _t(Entity.Key, 'default text', $var) and expand _t(Entity.Key, $var)
-                if ($id == T_VARIABLE && !empty($currentEntity)) {
-                    // We have a default text, eg: _t(Entity.Key, 'default text', $var)
-                    if (count($currentEntity) == 2) {
-                        continue;
-                    }
-
-                    // The variable is the second argument or present in the parameter
-                    // Try to find it _t(Entity.Key, $var)
-                    $stringValue = $stringVariables[$text] ?? null;
-
-                    // It has a default translation, continue
-                    if ($stringValue !== null) {
-                        $currentEntity[] = $stringValue;
-                        continue;
-                    }
-                }
-
-                // If inside this translation, some elements might be unreachable
-                if (in_array($id, [T_VARIABLE, T_STATIC]) ||
-                    ($id === T_STRING && in_array($text, ['static', 'parent']))
-                ) {
-                    // Un-collectable strings such as _t(static::class.'.KEY').
-                    // Should be provided by i18nEntityProvider instead
-                    $inTransFn = false;
-                    $inArrayClosedBy = false;
-                    $inConcat = false;
-                    $currentEntity = [];
-                    continue;
-                }
-
-                // Start collecting i18nTextCollector::class declarations
-                if ($id === T_STRING && $text === 'self') {
-                    $inSelf = true;
-                    continue;
-                }
-
-                // Check text
-                if ($id == T_CONSTANT_ENCAPSED_STRING) {
-                    $text = $this->processString($text);
-                } elseif ($id === T_CLASS_C || $id === T_TRAIT_C) {
-                    // Evaluate __CLASS__ . '.KEY' and i18nTextCollector::class concatenation
-                    $text = implode('\\', $currentClass);
-                } else {
-                    continue;
-                }
-
-                if ($inConcat) {
-                    // Parser error
-                    if (empty($currentEntity)) {
-                        user_error('Error concatenating localisation key', E_USER_WARNING);
-                    } else {
-                        $currentEntity[count($currentEntity) - 1] .= $text;
-                    }
-                } else {
-                    $currentEntity[] = $text;
-                }
-                continue; // is_array
-            }
-
-            // Test we can close this array
-            if ($inTransFn && $inArrayClosedBy && ($token === $inArrayClosedBy)) {
-                $inArrayClosedBy = false;
+        foreach ($visitor->getCalls() as $call) {
+            $key = $call['key'];
+            // Skip keys with no class name before the first "." or no entity name after the last "."
+            if ($key === '' || str_starts_with($key, '.') || str_ends_with($key, '.')) {
+                trigger_error("Invalid localisation key \"{$key}\" in {$source}", E_USER_WARNING);
                 continue;
             }
-
-            // Check if we can close the namespace or use statement
-            if ($token === ';') {
-                if ($inNamespace) {
-                    $inNamespace = false;
-                    continue;
+            $default = $call['default'] ?? '';
+            $comment = $call['comment'] ?? '';
+            if (strlen($default) === 0) {
+                if ($this->getWarnOnEmptyDefault()) {
+                    trigger_error("Missing localisation default for key " . $key, E_USER_NOTICE);
                 }
-                if ($inUse) {
-                    $inUse = false;
-                    $usedFQCNs[$currentUseAlias] = implode('\\', $currentUse);
-                    $currentUse = null;
-                    $currentUseAlias = null;
-                    continue;
-                }
-            }
-
-            // Continue only if in translation and not in array
-            if (!$inTransFn || $inArrayClosedBy) {
                 continue;
             }
-
-            switch ($token) {
-                case '.':
-                    $inConcat = true;
-                    break;
-                case ',':
-                    $inConcat = false;
-                    break;
-                case '[':
-                    // Enter array
-                    $inArrayClosedBy = ']';
-                    break;
-                case ')':
-                    // finalize definition
-                    $inTransFn = false;
-                    $inConcat = false;
-                    // Ensure key is valid before saving
-                    if (!empty($currentEntity[0]) && !str_ends_with($currentEntity[0], '.')) {
-                        $key = $currentEntity[0];
-                        $default = $currentEntity[1] ?? '';
-                        $comment = $currentEntity[2] ?? '';
-                        if (strlen($default) > 0) {
-                            $plurals = i18n::parse_plurals($default);
-                            // Use array form if either plural or metadata is provided
-                            if ($plurals) {
-                                $entity = $plurals;
-                            } elseif ($comment) {
-                                $entity = ['default' => $default];
-                            } else {
-                                $entity = $default;
-                            }
-                            if ($comment) {
-                                $entity['comment'] = $comment;
-                            }
-                            $entities[$key] = $entity;
-                        } elseif ($this->getWarnOnEmptyDefault()) {
-                            trigger_error("Missing localisation default for key " . $currentEntity[0], E_USER_NOTICE);
-                        }
-                    }
-                    $currentEntity = [];
-                    $inArrayClosedBy = false;
-                    break;
+            $plurals = i18n::parse_plurals($default);
+            // Use array form if either plural or metadata is provided
+            if ($plurals) {
+                $entity = $plurals;
+            } elseif ($comment) {
+                $entity = ['default' => $default];
+            } else {
+                $entity = $default;
             }
+            if ($comment) {
+                $entity['comment'] = $comment;
+            }
+            $entities[$key] = $entity;
         }
 
         // Normalise all keys
@@ -918,36 +663,6 @@ class i18nTextCollector
         ksort($entities);
 
         return $entities;
-    }
-
-    /**
-     * Fixed quoting escapes, and remove leading/trailing quotes
-     * @throws LogicException if there is no single or double quotes
-     * @param string $text
-     * @return string
-     */
-    private function processString(string $text): string
-    {
-        if (preg_match('/^\'(?<text>.*)\'$/s', $text ?? '', $matches)) {
-            $text = preg_replace_callback(
-                '/\\\\([\\\\\'])/s', // only \ and '
-                function ($input) {
-                    return stripcslashes($input[0] ?? '');
-                },
-                $matches['text'] ?? ''
-            );
-        } elseif (preg_match('/^\"(?<text>.*)\"$/s', $text ?? '', $matches)) {
-            $text = preg_replace_callback(
-                '/\\\\([nrtvf\\\\$"]|[0-7]{1,3}|x[0-9A-Fa-f]{1,2})/s', // rich replacement
-                function ($input) {
-                    return stripcslashes($input[0] ?? '');
-                },
-                $matches['text'] ?? ''
-            );
-        } else {
-            throw new LogicException("Invalid string escape: " . $text);
-        }
-        return $text;
     }
 
     /**
@@ -966,14 +681,6 @@ class i18nTextCollector
 
         // use parser to extract <%t style translatable entities
         $entities = Parser::getTranslatables($content, $this->getWarnOnEmptyDefault());
-
-        // use the old method of getting _t() style translatable entities
-        // Collect in actual template
-        if (preg_match_all('/(_t\([^\)]*?\))/ms', $content ?? '', $matches)) {
-            foreach ($matches[1] as $match) {
-                $entities = array_merge($entities, $this->collectFromCode($match, $fileName, $module));
-            }
-        }
 
         foreach ($entities as $entity => $spec) {
             unset($entities[$entity]);
