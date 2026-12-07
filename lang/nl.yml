@@ -296,7 +296,7 @@ nl:
   SilverStripe\ORM\FieldType\DBForeignKey:
     DROPDOWN_THRESHOLD_FALLBACK_MESSAGE: 'Teveel keuzes in de lijst; een alternatief veld wordt getoond.'
   SilverStripe\ORM\FieldType\DBString:
-    ELLIPSIS: ...
+    ELLIPSIS: '...'
   SilverStripe\ORM\Hierarchy:
     LIMITED_TITLE: 'Teveel onderliggende items ({count})'
   SilverStripe\ORM\Hierarchy\Hierarchy:

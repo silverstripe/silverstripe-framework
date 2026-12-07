@@ -11,4 +11,14 @@ class TestForm extends Form
     {
         return new HTTPResponse('success', 200);
     }
+
+    public function mySubmitWithData(array $data): HTTPResponse
+    {
+        return new HTTPResponse(json_encode($data), 200);
+    }
+
+    public function myFormOnlyMethod(): HTTPResponse
+    {
+        return new HTTPResponse('form', 200);
+    }
 }

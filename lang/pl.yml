@@ -202,7 +202,7 @@ pl:
   SilverStripe\ORM\FieldType\DBForeignKey:
     DROPDOWN_THRESHOLD_FALLBACK_MESSAGE: 'Zbyt wiele powiązanych obiektów; pole rezerwowe w użyciu'
   SilverStripe\ORM\FieldType\DBString:
-    ELLIPSIS: ...
+    ELLIPSIS: '...'
   SilverStripe\ORM\Hierarchy:
     LIMITED_TITLE: 'Zbyt wiele dzieci ({count})'
   SilverStripe\ORM\Hierarchy\Hierarchy:

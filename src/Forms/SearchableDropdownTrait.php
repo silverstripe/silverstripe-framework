@@ -525,7 +525,7 @@ trait SearchableDropdownTrait
         $searchParams = [$key => $term];
         $sort = $hasLabelField ? $labelField : null;
         $limit = $this->getLazyLoadLimit();
-        $newList = $this->getSearchContext()->getQuery($searchParams, $sort, $limit);
+        $newList = $this->getSearchContext()->getQuery($searchParams, $sort, $limit, $this->getSourceList());
         $options = [];
         foreach ($newList as $item) {
             $options[] = [
