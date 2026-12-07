@@ -1340,4 +1340,45 @@ PHP;
         $this->expectExceptionMessage('Could not parse');
         $c->collectFromCode($php, 'MyFile.php', $mymodule);
     }
+
+    public function testCollectFromCodeCallVariants()
+    {
+        $c = i18nTextCollector::create();
+        $mymodule = ModuleLoader::inst()->getManifest()->getModule('i18ntestmodule');
+        $php = "_t ('Test.SPACE', 'Space');\n"
+            . "_t\t('Test.TAB', 'Tab');\n"
+            . "_t\n('Test.NEWLINE', 'New line');\n";
+        $this->assertEquals(
+            [
+                'Test.NEWLINE' => 'New line',
+                'Test.SPACE' => 'Space',
+                'Test.TAB' => 'Tab',
+            ],
+            $c->collectFromCode($php, null, $mymodule)
+        );
+    }
+
+    public function testCollectFromORMMissingParentClass()
+    {
+        $c = i18nTextCollector::create();
+        $filePath = Path::join($this->alternateBasePath, 'i18ntestmodule', 'tests', 'i18nMissingParentClass.php');
+        $this->assertSame([], $c->collectFromORM($filePath));
+    }
+
+    public function testCollectFromEntityProvidersMissingParentClass()
+    {
+        $c = i18nTextCollector::create();
+        $filePath = Path::join($this->alternateBasePath, 'i18ntestmodule', 'tests', 'i18nMissingParentClass.php');
+        $this->assertSame([], $c->collectFromEntityProviders($filePath));
+    }
+
+    public function testCollectFromEntityProvidersSubInterface()
+    {
+        $c = i18nTextCollector::create();
+        $filePath = Path::join($this->alternateBasePath, 'i18ntestmodule', 'tests', 'i18nSubInterfaceProviderClass.php');
+        $this->assertSame(
+            ['i18nSubInterfaceProviderClass.TITLE' => 'Sub interface provider'],
+            $c->collectFromEntityProviders($filePath)
+        );
+    }
 }

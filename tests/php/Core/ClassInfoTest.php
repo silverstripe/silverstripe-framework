@@ -5,6 +5,8 @@ namespace SilverStripe\Core\Tests;
 use DateTime;
 use Exception;
 use SilverStripe\Core\ClassInfo;
+use SilverStripe\Core\Manifest\ClassLoader;
+use SilverStripe\Core\Manifest\ClassManifest;
 use SilverStripe\Core\Tests\ClassInfoTest\BaseClass;
 use SilverStripe\Core\Tests\ClassInfoTest\BaseDataClass;
 use SilverStripe\Core\Tests\ClassInfoTest\BaseObject;
@@ -353,5 +355,20 @@ class ClassInfoTest extends SapphireTest
                 ['Foo\\Bar\\NamespacedClass.withmodifier', [["and-arg" => true]]],
             ],
         ];
+    }
+
+    public function testAllImplementorsOf(): void
+    {
+        $manifest = new ClassManifest(__DIR__ . '/Manifest/fixtures/classmanifest_interfaces');
+        $manifest->init();
+        ClassLoader::inst()->pushManifest($manifest);
+        try {
+            $this->assertSame(
+                $manifest->getAllImplementorsOf('InterfaceParent'),
+                ClassInfo::allImplementorsOf('InterfaceParent')
+            );
+        } finally {
+            ClassLoader::inst()->popManifest();
+        }
     }
 }

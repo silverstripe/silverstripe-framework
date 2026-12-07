@@ -5,9 +5,11 @@ namespace SilverStripe\i18n\TextCollection;
 use Exception;
 use SilverStripe\Core\ClassInfo;
 use SilverStripe\Core\Config\Config;
+use SilverStripe\Core\Convert;
 use SilverStripe\Core\Extension;
 use SilverStripe\Core\Injector\Injectable;
 use SilverStripe\Core\Manifest\ClassLoader;
+use SilverStripe\Core\Manifest\ClassManifest;
 use SilverStripe\Core\Manifest\Module;
 use SilverStripe\Core\Manifest\ModuleLoader;
 use SilverStripe\Core\Path;
@@ -112,6 +114,11 @@ class i18nTextCollector
     private $modulesAndThemes;
 
     private ?PhpCodeParser $phpParser = null;
+
+    /**
+     * Map of normalised file paths to the collectable classes in each file
+     */
+    private ?array $collectableClassesByFile = null;
 
     /**
      * @param $locale
@@ -603,6 +610,11 @@ class i18nTextCollector
         // Get "namespace" either from $fileName or $module fallback
         $namespace = $fileName ? basename($fileName) : $module->getName();
 
+        // Skip parsing code that cannot contain translation calls
+        if (!preg_match('/\b_t\s*\(/i', $content ?? '')) {
+            return [];
+        }
+
         // Code without an opening tag is parsed as PHP code, not as inline HTML
         if (!str_contains($content ?? '', '<?')) {
             $content = "<?php\n" . $content;
@@ -679,6 +691,11 @@ class i18nTextCollector
         // Get namespace either from $fileName or $module fallback
         $namespace = $fileName ? basename($fileName) : $module->getName();
 
+        // Skip parsing templates that cannot contain translatable entities
+        if (!str_contains($content ?? '', '<%t')) {
+            return [];
+        }
+
         // use parser to extract <%t style translatable entities
         $entities = Parser::getTranslatables($content, $this->getWarnOnEmptyDefault());
 
@@ -706,7 +723,7 @@ class i18nTextCollector
     public function collectFromEntityProviders($filePath, ?Module $module = null)
     {
         $entities = [];
-        $classes = ClassInfo::classes_for_file($filePath);
+        $classes = $this->getCollectableClassesForFile($filePath);
         foreach ($classes as $class) {
             // Skip non-implementing classes
             if (!class_exists($class) || !is_a($class, i18nEntityProvider::class, true)) {
@@ -744,7 +761,7 @@ class i18nTextCollector
     public function collectFromORM($filePath)
     {
         $entities = [];
-        $classes = ClassInfo::classes_for_file($filePath);
+        $classes = $this->getCollectableClassesForFile($filePath);
         foreach ($classes as $class) {
             // Skip non-implementing classes
             if (!class_exists($class)) {
@@ -774,6 +791,42 @@ class i18nTextCollector
 
         ksort($entities);
         return $entities;
+    }
+
+    /**
+     * Get the classes in a file that collectFromORM() and collectFromEntityProviders() can use.
+     * Builds a map of all files once, and uses the manifest so that other classes are not loaded.
+     *
+     * @return array Map of lowercase class names to correct class names
+     */
+    private function getCollectableClassesForFile(string $filePath): array
+    {
+        if ($this->collectableClassesByFile === null) {
+            $this->collectableClassesByFile = [];
+            $manifest = ClassLoader::inst()->getManifest();
+            $collectableClasses = $this->getCollectableClasses($manifest);
+            foreach ($manifest->getClasses() as $lowerClass => $classFilePath) {
+                if (!isset($collectableClasses[$lowerClass])) {
+                    continue;
+                }
+                $key = strtolower(Convert::slashes($classFilePath ?? ''));
+                $this->collectableClassesByFile[$key][$lowerClass] = $collectableClasses[$lowerClass];
+            }
+        }
+        $key = strtolower(Convert::slashes(Director::getAbsFile($filePath)));
+        return $this->collectableClassesByFile[$key] ?? [];
+    }
+
+    /**
+     * Get all classes that can provide entities to collectFromORM() or collectFromEntityProviders()
+     *
+     * @return array Map of lowercase class names to correct class names
+     */
+    private function getCollectableClasses(ClassManifest $manifest): array
+    {
+        return $manifest->getDescendantsOf(DataObject::class)
+            + $manifest->getDescendantsOf(Extension::class)
+            + $manifest->getAllImplementorsOf(i18nEntityProvider::class);
     }
 
     /**

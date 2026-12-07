@@ -75,6 +75,7 @@ class ClassManifest
         'interfaces',
         'interfaceNames',
         'implementors',
+        'interfaceParents',
         'traits',
         'traitNames',
         'enums',
@@ -147,6 +148,11 @@ class ClassManifest
      * @var array
      */
     protected $implementors = [];
+
+    /**
+     * Map of lowercase interface names to the names of the interfaces they extend
+     */
+    protected array $interfaceParents = [];
 
     /**
      * Map of lowercase trait names to paths
@@ -507,8 +513,9 @@ class ClassManifest
     }
 
     /**
-     * Returns a map of lowercased interface names to the classes the implement
-     * them.
+     * Returns a map of lowercased interface names to the classes that directly implement them.
+     * Subclasses of those classes, and classes that implement an interface which extends
+     * the interface, are not included.
      *
      * @return array
      */
@@ -518,8 +525,9 @@ class ClassManifest
     }
 
     /**
-     * Returns an array containing the class names that implement a certain
-     * interface.
+     * Returns an array containing the class names that directly implement a certain interface.
+     * Subclasses of those classes, and classes that implement an interface which extends
+     * the interface, are not included. Use getAllImplementorsOf() to include them.
      *
      * @param string $interface
      * @return array
@@ -532,6 +540,46 @@ class ClassManifest
         } else {
             return [];
         }
+    }
+
+    /**
+     * Returns the class names that implement a certain interface, directly or indirectly.
+     * This includes subclasses of implementing classes, and classes that implement
+     * an interface which extends the interface.
+     *
+     * @return array Map of lowercase class names to correct-case class names
+     */
+    public function getAllImplementorsOf(string $interface): array
+    {
+        // Find the interface and every interface that extends it
+        $lowerInterface = strtolower($interface);
+        $interfaces = [$lowerInterface => true];
+        $toCheck = [$lowerInterface];
+        while (!empty($toCheck)) {
+            $parent = array_pop($toCheck);
+            foreach ($this->interfaceParents as $child => $parents) {
+                if (isset($interfaces[$child])) {
+                    continue;
+                }
+                foreach ($parents as $childParent) {
+                    if (strtolower($childParent) === $parent) {
+                        $interfaces[$child] = true;
+                        $toCheck[] = $child;
+                        break;
+                    }
+                }
+            }
+        }
+
+        // Add the classes that implement those interfaces, and their subclasses
+        $classes = [];
+        foreach (array_keys($interfaces) as $implementedInterface) {
+            foreach ($this->getImplementorsOf($implementedInterface) as $lowerClass => $class) {
+                $classes[$lowerClass] = $class;
+                $classes += $this->getDescendantsOf($class);
+            }
+        }
+        return $classes;
     }
 
     /**
@@ -691,6 +739,7 @@ class ClassManifest
             $lowerInterface = strtolower($interfaceName ?? '');
             $this->interfaces[$lowerInterface] = $pathname;
             $this->interfaceNames[$lowerInterface] = $interfaceName;
+            $this->interfaceParents[$lowerInterface] = $interfaceInfo['extends'] ?? [];
         }
 
         // Merge all traits
