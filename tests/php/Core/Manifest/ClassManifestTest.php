@@ -3,9 +3,12 @@
 namespace SilverStripe\Core\Tests\Manifest;
 
 use Exception;
+use SilverStripe\Core\Cache\CacheFactory;
 use SilverStripe\Core\Manifest\ClassManifest;
 use SilverStripe\Dev\SapphireTest;
 use PHPUnit\Framework\Attributes\DataProvider;
+use Symfony\Component\Cache\Adapter\ArrayAdapter;
+use Symfony\Component\Cache\Psr16Cache;
 
 /**
  * Tests for the {@link ClassManifest} class.
@@ -178,6 +181,93 @@ class ClassManifestTest extends SapphireTest
         foreach ($expect as $interface => $impl) {
             $this->assertEquals($impl, $this->manifest->getImplementorsOf($interface));
         }
+    }
+
+    public static function provideGetAllImplementorsOf(): array
+    {
+        return [
+            'interface implemented directly and through child interfaces' => [
+                'interface' => 'InterfaceParent',
+                'expectedDirect' => [
+                    'classdirect' => 'ClassDirect',
+                ],
+                'expectedAll' => [
+                    'classdirect' => 'ClassDirect',
+                    'classindirect' => 'ClassIndirect',
+                    'classindirectchild' => 'ClassIndirectChild',
+                ],
+            ],
+            'interface name is not case sensitive' => [
+                'interface' => 'INTERFACEPARENT',
+                'expectedDirect' => [
+                    'classdirect' => 'ClassDirect',
+                ],
+                'expectedAll' => [
+                    'classdirect' => 'ClassDirect',
+                    'classindirect' => 'ClassIndirect',
+                    'classindirectchild' => 'ClassIndirectChild',
+                ],
+            ],
+            'child interface' => [
+                'interface' => 'InterfaceChild',
+                'expectedDirect' => [],
+                'expectedAll' => [
+                    'classindirect' => 'ClassIndirect',
+                    'classindirectchild' => 'ClassIndirectChild',
+                ],
+            ],
+            'interface with more than one parent' => [
+                'interface' => 'InterfaceOther',
+                'expectedDirect' => [],
+                'expectedAll' => [
+                    'classindirect' => 'ClassIndirect',
+                    'classindirectchild' => 'ClassIndirectChild',
+                ],
+            ],
+            'unknown interface' => [
+                'interface' => 'InterfaceMissing',
+                'expectedDirect' => [],
+                'expectedAll' => [],
+            ],
+        ];
+    }
+
+    #[DataProvider('provideGetAllImplementorsOf')]
+    public function testGetAllImplementorsOf(string $interface, array $expectedDirect, array $expectedAll): void
+    {
+        $manifest = new ClassManifest(dirname(__FILE__) . '/fixtures/classmanifest_interfaces');
+        $manifest->init();
+        $actual = $manifest->getAllImplementorsOf($interface);
+        ksort($actual);
+        $this->assertSame($expectedAll, $actual);
+        // getImplementorsOf() still only returns direct implementors
+        $this->assertSame($expectedDirect, $manifest->getImplementorsOf($interface));
+    }
+
+    public function testGetAllImplementorsOfFromCache(): void
+    {
+        $base = dirname(__FILE__) . '/fixtures/classmanifest_interfaces';
+        $cache = new Psr16Cache(new ArrayAdapter());
+        $cacheFactory = $this->createMock(CacheFactory::class);
+        $cacheFactory->method('create')->willReturn($cache);
+
+        // Build the manifest and store it in the cache
+        $manifest = new ClassManifest($base, $cacheFactory);
+        $manifest->init();
+
+        // Load a second manifest from the cache
+        $cachedManifest = new ClassManifest($base, $cacheFactory);
+        $cachedManifest->init();
+        $actual = $cachedManifest->getAllImplementorsOf('InterfaceParent');
+        ksort($actual);
+        $this->assertSame(
+            [
+                'classdirect' => 'ClassDirect',
+                'classindirect' => 'ClassIndirect',
+                'classindirectchild' => 'ClassIndirectChild',
+            ],
+            $actual
+        );
     }
 
     public function testGetEnums()
