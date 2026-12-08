@@ -220,6 +220,29 @@ class HTTPTest extends FunctionalTest
         }
     }
 
+    public function testSetGetVarWithBaseFolder()
+    {
+        Director::config()->set('alternate_base_url', 'http://www.mysite.com/mysite/');
+
+        $this->assertEquals(
+            '/mysite/admin/pages?foo=bar',
+            HTTP::setGetVar('foo', 'bar', '/mysite/admin/pages'),
+            'Root-relative URL keeps a single base folder'
+        );
+
+        $this->assertEquals(
+            '/mysite/admin/pages?foo=bar&baz=buz',
+            HTTP::setGetVar('baz', 'buz', HTTP::setGetVar('foo', 'bar', '/mysite/admin/pages')),
+            'Repeated calls do not add the base folder again'
+        );
+
+        $this->assertEquals(
+            '/mysite/admin/pages?foo=bar',
+            HTTP::setGetVar('foo', 'bar', 'admin/pages'),
+            'Base-relative URL gets the base folder'
+        );
+    }
+
     /**
      * Test that the the get_mime_type() works correctly
      */
