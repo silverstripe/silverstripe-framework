@@ -2,6 +2,7 @@
 
 namespace SilverStripe\Forms\GridField;
 
+use ArrayAccess;
 use SilverStripe\Core\Convert;
 use InvalidArgumentException;
 use LogicException;
@@ -365,12 +366,49 @@ class GridFieldDataColumns extends AbstractGridFieldComponent implements GridFie
         if (!is_string($spec) && is_callable($spec)) {
             return $spec($value, $item);
         } else {
-            $format = str_replace('$value', "__VAL__", $spec ?? '');
-            $format = preg_replace('/\$([A-Za-z0-9-_]+)/', '$item->$1', $format ?? '');
-            $format = str_replace('__VAL__', '$value', $format ?? '');
-            eval('$value = "' . $format . '";');
-            return $value;
+            return $this->interpolateFormat($spec ?? '', $value, $item);
         }
+    }
+
+    /**
+     * Replaces $value and $FieldName in a format string without evaluating it as PHP.
+     */
+    private function interpolateFormat(string $format, mixed $value, mixed $item): string
+    {
+        $name = '[A-Za-z_\x80-\xff][A-Za-z0-9_\x80-\xff]*';
+        $step = '->(' . $name . ')(\(\))?|\[(?:\'([^\'\\\\]*)\'|(-?[0-9]+))\]';
+        $chain = '(?:->' . $name . '(?:\(\))?|\[(?:\'[^\'\\\\]*\'|-?[0-9]+)\])*';
+        $pattern = '/\\\\([nrtvef\\\\$"]|[0-7]{1,3}|x[0-9A-Fa-f]{1,2})|(\\\\\{)|\{\$(' . $name . ')(' . $chain
+            . ')\}|\$(' . $name . ')/';
+        $callback = function (array $matches) use ($value, $item, $step): string {
+            if ($matches[1] !== null) {
+                return $matches[1] === 'e' ? "\e" : stripcslashes('\\' . $matches[1]);
+            }
+            if ($matches[2] !== null) {
+                return $matches[2];
+            }
+            $field = $matches[3] ?? $matches[5];
+            $result = $field === 'value' ? $value : $item->$field;
+            preg_match_all('/' . $step . '/', $matches[4] ?? '', $steps, PREG_SET_ORDER | PREG_UNMATCHED_AS_NULL);
+            foreach ($steps as $part) {
+                if ($part[1] !== null) {
+                    $member = $part[1];
+                    if (!is_object($result)) {
+                        $result = null;
+                    } elseif ($part[2] !== null) {
+                        $result = $result->$member();
+                    } else {
+                        $result = $result->$member;
+                    }
+                } else {
+                    $key = $part[4] !== null ? (int) $part[4] : $part[3];
+                    $isArray = is_array($result) || $result instanceof ArrayAccess;
+                    $result = $isArray ? ($result[$key] ?? null) : null;
+                }
+            }
+            return (string) $result;
+        };
+        return preg_replace_callback($pattern, $callback, $format, flags: PREG_UNMATCHED_AS_NULL);
     }
 
     /**

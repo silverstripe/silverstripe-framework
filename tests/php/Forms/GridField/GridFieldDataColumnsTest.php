@@ -223,4 +223,43 @@ class GridFieldDataColumnsTest extends SapphireTest
         $this->expectException(InvalidArgumentException::class);
         $columns->setColumnsForStatusFlag([]);
     }
+
+    public function testGetColumnContentRendersRecordDataLiterally(): void
+    {
+        $payload = '{${phpversion()}} "; echo "INJECTED"; "';
+        $record = new ArrayData(['Title' => $payload]);
+        $gridField = new GridField('testfield', 'testfield', new ArrayList([$record]));
+        $columns = $gridField->getConfig()->getComponentByType(GridFieldDataColumns::class);
+        $columns->setDisplayFields(['Title' => 'Title']);
+        $columns->setFieldFormatting(['Title' => '<em>$Title</em>']);
+        $columns->setDisplayStatusFlags(false);
+        ob_start();
+        $content = $columns->getColumnContent($gridField, $record, 'Title');
+        $output = ob_get_clean();
+        $this->assertSame('', $output);
+        $this->assertStringContainsString('phpversion()', $content);
+        $this->assertStringNotContainsString(PHP_VERSION, $content);
+    }
+
+    public function testGetColumnContentStringFormatting(): void
+    {
+        $record = new ArrayData(['ID' => 5, 'Title' => 'My Item']);
+        $gridField = new GridField('testfield', 'testfield', new ArrayList([$record]));
+        $columns = $gridField->getConfig()->getComponentByType(GridFieldDataColumns::class);
+        $columns->setDisplayFields(['Title' => 'Title']);
+        $columns->setFieldFormatting(['Title' => '<a href=\"custom-admin/$ID\">$value</a>']);
+        $content = $columns->getColumnContent($gridField, $record, 'Title');
+        $this->assertSame('<a href="custom-admin/5">My Item</a>', $content);
+    }
+
+    public function testGetColumnContentCallableFormatting(): void
+    {
+        $record = new ArrayData(['ID' => 5, 'Title' => 'My Item']);
+        $gridField = new GridField('testfield', 'testfield', new ArrayList([$record]));
+        $columns = $gridField->getConfig()->getComponentByType(GridFieldDataColumns::class);
+        $columns->setDisplayFields(['Title' => 'Title']);
+        $columns->setDisplayStatusFlags(false);
+        $columns->setFieldFormatting(['Title' => fn ($value, $item) => $value . '-' . $item->ID]);
+        $this->assertSame('My Item-5', $columns->getColumnContent($gridField, $record, 'Title'));
+    }
 }
