@@ -10,6 +10,7 @@ use SilverStripe\ORM\FieldType\DBField;
 use SilverStripe\ORM\FieldType\DBGenerated;
 use SilverStripe\ORM\FieldType\DBHTMLText;
 use SilverStripe\ORM\FieldType\DBHTMLVarchar;
+use SilverStripe\View\FormatInterpolator;
 
 /**
  * @see GridField
@@ -182,7 +183,7 @@ class GridFieldDataColumns extends AbstractGridFieldComponent implements GridFie
     /**
      * Specify custom formatting for fields, e.g. to render a link instead of pure text.
      *
-     * Caution: Make sure to escape special php-characters like in a normal php-statement.
+     * See FormatInterpolator::interpolate() for the syntax of a string format.
      * Example:    "myFieldName" => '<a href=\"custom-admin/$ID\">$ID</a>'.
      *
      * Alternatively, pass a anonymous function, which takes two parameters:
@@ -365,11 +366,7 @@ class GridFieldDataColumns extends AbstractGridFieldComponent implements GridFie
         if (!is_string($spec) && is_callable($spec)) {
             return $spec($value, $item);
         } else {
-            $format = str_replace('$value', "__VAL__", $spec ?? '');
-            $format = preg_replace('/\$([A-Za-z0-9-_]+)/', '$item->$1', $format ?? '');
-            $format = str_replace('__VAL__', '$value', $format ?? '');
-            eval('$value = "' . $format . '";');
-            return $value;
+            return FormatInterpolator::create()->interpolate($spec ?? '', $value, $item);
         }
     }
 
