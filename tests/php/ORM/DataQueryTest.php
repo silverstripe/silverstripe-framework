@@ -8,6 +8,7 @@ use SilverStripe\ORM\DB;
 use SilverStripe\Dev\SapphireTest;
 use SilverStripe\Model\List\ArrayList;
 use SilverStripe\ORM\Queries\SQLSelect;
+use SilverStripe\ORM\Queries\SQLUpdate;
 use SilverStripe\ORM\Tests\DataQueryTest\AugmentSQLExtension;
 use SilverStripe\ORM\Tests\DataQueryTest\ObjectC;
 use SilverStripe\ORM\Tests\DataQueryTest\ObjectE;
@@ -17,6 +18,7 @@ use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\DoesNotPerformAssertions;
 use SilverStripe\Dev\Exceptions\ExpectedErrorException;
 use SilverStripe\Dev\Exceptions\ExpectedWarningException;
+use SilverStripe\Versioned\Versioned;
 
 class DataQueryTest extends SapphireTest
 {
@@ -38,6 +40,13 @@ class DataQueryTest extends SapphireTest
         DataQueryTest\ObjectK::class,
         DataQueryTest\ObjectHasMultiRelationalHasOne::class,
         DataQueryTest\ObjectHasMultiRelationalHasMany::class,
+        DataQueryTest\DuplicateFieldBase::class,
+        DataQueryTest\DuplicateFieldParent::class,
+        DataQueryTest\DuplicateFieldChild::class,
+        DataQueryTest\DuplicateFieldSibling::class,
+        DataQueryTest\VersionedDuplicateFieldBase::class,
+        DataQueryTest\VersionedDuplicateFieldParent::class,
+        DataQueryTest\VersionedDuplicateFieldChild::class,
         SQLSelectTest\CteRecursiveObject::class,
         SQLSelectTest\TestObject::class,
         SQLSelectTest\TestBase::class,
@@ -244,6 +253,218 @@ class DataQueryTest extends SapphireTest
         }
 
         $dataQuery->getFinalisedQuery();
+    }
+
+    public function testColumnDeclaredByAncestorIsSelectedFromAncestorTable(): void
+    {
+        $columns = [
+            'Name',
+            'IsActive',
+            'IsFeatured',
+            'PriceAmount',
+            'PriceCurrency',
+            'RelatedID',
+            'OwnerID',
+            'OwnerClass',
+        ];
+        $queries = [
+            // Joins the tables of the class and its ancestors
+            'the whole record' => (new DataQuery(DataQueryTest\DuplicateFieldChild::class))->getFinalisedQuery(),
+            // Also joins the tables of subclasses, as lazy loading does
+            'specific columns' => (new DataQuery(DataQueryTest\DuplicateFieldParent::class))
+                ->getFinalisedQuery($columns),
+        ];
+        foreach ($queries as $selecting => $query) {
+            $select = $query->getSelect();
+            foreach ($columns as $column) {
+                $this->assertSame(
+                    '"DataQueryTest_DuplicateFieldParent"."' . $column . '"',
+                    $select[$column],
+                    "Selecting $selecting should select $column from the parent's table"
+                );
+            }
+        }
+    }
+
+    public function testColumnDeclaredByAncestorIsReadFromAncestorTable(): void
+    {
+        $related = new DataQueryTest\ObjectC();
+        $related->write();
+        $record = new DataQueryTest\DuplicateFieldChild([
+            'Name' => 'Parent value',
+            'IsActive' => true,
+            'IsFeatured' => true,
+            'PriceAmount' => 10,
+            'PriceCurrency' => 'NZD',
+            'RelatedID' => $related->ID,
+            'OwnerID' => $related->ID,
+            'OwnerClass' => DataQueryTest\ObjectC::class,
+        ]);
+        $record->write();
+
+        // Writes go to both tables, so change the subclass table's copy to show which one is read
+        SQLUpdate::create(
+            '"DataQueryTest_DuplicateFieldChild"',
+            [
+                '"Name"' => 'Not read',
+                '"IsActive"' => 0,
+                '"IsFeatured"' => 0,
+                '"PriceAmount"' => 99,
+                '"PriceCurrency"' => 'XXX',
+                '"RelatedID"' => 0,
+                '"OwnerID"' => 0,
+                '"OwnerClass"' => null,
+            ],
+            ['"ID"' => $record->ID]
+        )->execute();
+
+        $loadedRecords = [
+            'loaded as its own class' => DataQueryTest\DuplicateFieldChild::get()->byID($record->ID),
+            'loaded as its parent class' => DataQueryTest\DuplicateFieldParent::get()->byID($record->ID),
+            // The fields from the parent's table are lazy loaded
+            'loaded as its base class' => DataQueryTest\DuplicateFieldBase::get()->byID($record->ID),
+        ];
+        foreach ($loadedRecords as $how => $loaded) {
+            $this->assertSame('Parent value', $loaded->Name, "$how: Name");
+            $this->assertEquals(true, $loaded->IsActive, "$how: IsActive");
+            $this->assertEquals(true, $loaded->IsFeatured, "$how: IsFeatured");
+            $this->assertEquals(10, (float) $loaded->PriceAmount, "$how: PriceAmount");
+            $this->assertSame('NZD', $loaded->PriceCurrency, "$how: PriceCurrency");
+            $this->assertEquals($related->ID, $loaded->RelatedID, "$how: RelatedID");
+            $this->assertEquals($related->ID, $loaded->OwnerID, "$how: OwnerID");
+            $this->assertSame(DataQueryTest\ObjectC::class, $loaded->OwnerClass, "$how: OwnerClass");
+        }
+        $this->assertSame(['Parent value'], DataQueryTest\DuplicateFieldParent::get()->column('Name'));
+    }
+
+    /**
+     * MariaDB types a CASE over a Boolean column as DECIMAL, which is returned as a float and fails validation.
+     * See https://github.com/silverstripe/silverstripe-framework/issues/11930
+     */
+    public function testBooleanDeclaredByAncestorIsValid(): void
+    {
+        $record = new DataQueryTest\DuplicateFieldChild(['IsActive' => true]);
+        $record->write();
+
+        $loadedRecords = [
+            'loaded as its own class' => DataQueryTest\DuplicateFieldChild::get()->byID($record->ID),
+            'loaded as its base class' => DataQueryTest\DuplicateFieldBase::get()->byID($record->ID),
+        ];
+        foreach ($loadedRecords as $how => $loaded) {
+            $this->assertIsNotFloat($loaded->IsActive, "$how: IsActive");
+            $result = $loaded->validate();
+            $this->assertTrue($result->isValid(), "$how: " . print_r($result->getMessages(), true));
+        }
+    }
+
+    public function testSiblingSubclassesWithSameColumnReadTheirOwnColumn(): void
+    {
+        $parent = new DataQueryTest\DuplicateFieldParent(['Name' => 'Parent']);
+        $parent->write();
+        $child = new DataQueryTest\DuplicateFieldChild(['Name' => 'Child']);
+        $child->write();
+        $sibling = new DataQueryTest\DuplicateFieldSibling(['Name' => 'Sibling']);
+        $sibling->write();
+        SQLUpdate::create(
+            '"DataQueryTest_DuplicateFieldChild"',
+            ['"Name"' => 'Not read'],
+            ['"ID"' => $child->ID]
+        )->execute();
+
+        // Each sibling's table is still selected through a CASE on ClassName,
+        // but the child's table is not, as its parent's table has the same column
+        $select = (new DataQuery(DataQueryTest\DuplicateFieldBase::class))->getFinalisedQuery(['Name'])->getSelect();
+        $this->assertStringStartsWith('CASE WHEN', $select['Name']);
+        $this->assertStringContainsString('THEN "DataQueryTest_DuplicateFieldParent"."Name"', $select['Name']);
+        $this->assertStringContainsString('THEN "DataQueryTest_DuplicateFieldSibling"."Name"', $select['Name']);
+        $this->assertStringNotContainsString('DataQueryTest_DuplicateFieldChild', $select['Name']);
+
+        $this->assertSame(
+            ['Parent', 'Child', 'Sibling'],
+            DataQueryTest\DuplicateFieldBase::get()->sort('ID')->column('Name')
+        );
+    }
+
+    public function testColumnDeclaredByAncestorIsReadFromAncestorTableWithVersioned(): void
+    {
+        $record = new DataQueryTest\VersionedDuplicateFieldChild([
+            'Name' => 'Published',
+            'IsActive' => false,
+            'PriceAmount' => 10,
+            'PriceCurrency' => 'NZD',
+        ]);
+        $record->write();
+        $record->publishSingle();
+        $publishedVersion = $record->Version;
+        $record->update([
+            'Name' => 'Draft',
+            'IsActive' => true,
+            'PriceAmount' => 20,
+            'PriceCurrency' => 'AUD',
+        ]);
+        $record->write();
+        $draftVersion = $record->Version;
+
+        // Writes go to both tables, so change the subclass tables' copies to show which ones are read
+        foreach (['' => 'ID', '_Live' => 'ID', '_Versions' => 'RecordID'] as $suffix => $idColumn) {
+            SQLUpdate::create(
+                '"DataQueryTest_VersionedDuplicateFieldChild' . $suffix . '"',
+                [
+                    '"Name"' => 'Not read',
+                    '"IsActive"' => ['CASE WHEN "IsActive" = 1 THEN 0 ELSE 1 END' => []],
+                    '"PriceAmount"' => 99,
+                    '"PriceCurrency"' => 'XXX',
+                ],
+                ['"' . $idColumn . '"' => $record->ID]
+            )->execute();
+        }
+
+        $childClass = DataQueryTest\VersionedDuplicateFieldChild::class;
+        $baseClass = DataQueryTest\VersionedDuplicateFieldBase::class;
+
+        // Versioned renames the tables in the query to their live versions when the SQL is generated
+        $liveSQL = Versioned::get_by_stage($childClass, Versioned::LIVE)->sql();
+        $this->assertStringContainsString('"DataQueryTest_VersionedDuplicateFieldParent_Live"."IsActive"', $liveSQL);
+        $this->assertStringNotContainsString('"DataQueryTest_VersionedDuplicateFieldChild_Live"."IsActive"', $liveSQL);
+
+        $expected = [
+            $publishedVersion => ['Published', false, 10, 'NZD'],
+            $draftVersion => ['Draft', true, 20, 'AUD'],
+        ];
+        $loadedRecords = [
+            'draft' => [
+                $draftVersion,
+                Versioned::get_by_stage($childClass, Versioned::DRAFT)->byID($record->ID),
+            ],
+            'draft, loaded as its base class' => [
+                $draftVersion,
+                Versioned::get_by_stage($baseClass, Versioned::DRAFT)->byID($record->ID),
+            ],
+            'live' => [
+                $publishedVersion,
+                Versioned::get_by_stage($childClass, Versioned::LIVE)->byID($record->ID),
+            ],
+            'live, loaded as its base class' => [
+                $publishedVersion,
+                Versioned::get_by_stage($baseClass, Versioned::LIVE)->byID($record->ID),
+            ],
+            'published version' => [
+                $publishedVersion,
+                Versioned::get_version($childClass, $record->ID, $publishedVersion),
+            ],
+            'draft version' => [
+                $draftVersion,
+                Versioned::get_version($childClass, $record->ID, $draftVersion),
+            ],
+        ];
+        foreach ($loadedRecords as $how => [$version, $loaded]) {
+            [$name, $isActive, $priceAmount, $priceCurrency] = $expected[$version];
+            $this->assertSame($name, $loaded->Name, "$how: Name");
+            $this->assertEquals($isActive, $loaded->IsActive, "$how: IsActive");
+            $this->assertIsNotFloat($loaded->IsActive, "$how: IsActive");
+            $this->assertEquals($priceAmount, (float) $loaded->PriceAmount, "$how: PriceAmount");
+            $this->assertSame($priceCurrency, $loaded->PriceCurrency, "$how: PriceCurrency");
+        }
     }
 
     public function testDisjunctiveGroup()
