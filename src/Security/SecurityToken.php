@@ -212,7 +212,11 @@ class SecurityToken implements TemplateGlobalProvider
      */
     public function check($compare)
     {
-        return ($compare && $this->getValue() && $compare == $this->getValue());
+        if (!is_string($compare) || $compare === '') {
+            return false;
+        }
+        $value = $this->getValue();
+        return is_string($value) && $value !== '' && hash_equals($value, $compare);
     }
 
     /**
