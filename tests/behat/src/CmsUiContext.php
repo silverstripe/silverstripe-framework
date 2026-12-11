@@ -332,15 +332,15 @@ class CmsUiContext implements Context
         // Wait until context menu has appeared
         $this->getSession()->wait(
             1000,
-            "window.jQuery && window.jQuery('.jstree-apple-context').length > 0"
+            "document.querySelector('.context-menu') !== null"
         );
-        $regionObj = $context->getRegionObj('.jstree-apple-context');
+        $regionObj = $context->getRegionObj('.context-menu');
         Assert::assertNotNull($regionObj, "Context menu could not be found");
 
-        $linkObj = $regionObj->findLink($link);
+        $linkObj = $regionObj->findButton($link);
         if (empty($linkObj)) {
             throw new \Exception(sprintf(
-                'The link "%s" was not found in the context menu on the page %s',
+                'The item "%s" was not found in the context menu on the page %s',
                 $link,
                 $this->getSession()->getCurrentUrl()
             ));
