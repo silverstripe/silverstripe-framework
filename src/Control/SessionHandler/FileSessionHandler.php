@@ -202,6 +202,13 @@ class FileSessionHandler extends AbstractSessionHandler
      */
     public function validateId(#[SensitiveParameter] string $id): bool
     {
+        // A malformed ID can never belong to a session, so report it as invalid (PHP then starts a new session
+        // in strict mode) instead of building a file path from it, which throws for IDs such as '../x'
+        try {
+            $this->checkSessionID($id);
+        } catch (RuntimeException $e) {
+            return false;
+        }
         $path = $this->getFilePath($id);
         $filesystem = new Filesystem();
         $fileExists = $filesystem->exists($path);

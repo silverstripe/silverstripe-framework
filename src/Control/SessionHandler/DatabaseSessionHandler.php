@@ -3,6 +3,7 @@
 namespace SilverStripe\Control\SessionHandler;
 
 use Psr\Log\LoggerInterface;
+use RuntimeException;
 use SensitiveParameter;
 use SilverStripe\Core\Config\Configurable;
 use SilverStripe\Core\Convert;
@@ -127,6 +128,13 @@ class DatabaseSessionHandler extends AbstractSessionHandler
      */
     public function validateId(#[SensitiveParameter] string $id): bool
     {
+        // A malformed ID can never belong to a session, so report it as invalid (PHP then starts a new session
+        // in strict mode) instead of passing it to the database
+        try {
+            $this->checkSessionID($id);
+        } catch (RuntimeException $e) {
+            return false;
+        }
         if (!$this->isDatabaseReady()) {
             $this->logError('Could not validate session ID - database is not ready');
             return false;
