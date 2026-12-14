@@ -307,6 +307,28 @@ class FormTest extends FunctionalTest
         );
     }
 
+    public function testSetRecord()
+    {
+        $form = new Form(
+            Controller::curr(),
+            'Form',
+            new FieldList(new TextField('Name', 'Name', 'Original name')),
+            new FieldList()
+        );
+        $player = $this->objFromFixture(Player::class, 'captainWithDetails');
+
+        $form->setRecord($player);
+        $this->assertSame($player, $form->getRecord());
+        $this->assertSame(
+            'Original name',
+            $form->Fields()->dataFieldByName('Name')->getValue(),
+            'setRecord() does not load data from the record'
+        );
+
+        $form->setRecord(null);
+        $this->assertNull($form->getRecord());
+    }
+
     public function testLoadDataFromClearMissingFields()
     {
         $form = new Form(
