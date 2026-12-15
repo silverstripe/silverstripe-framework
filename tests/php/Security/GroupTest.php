@@ -7,6 +7,8 @@ use PHPUnit\Framework\Attributes\DataProvider;
 use SilverStripe\Control\Controller;
 use SilverStripe\Core\Validation\ValidationException;
 use SilverStripe\Dev\FunctionalTest;
+use SilverStripe\Forms\SearchableDropdownField;
+use SilverStripe\Forms\SearchableMultiDropdownField;
 use SilverStripe\Forms\Validation\RequiredFieldsValidator;
 use SilverStripe\Model\List\ArrayList;
 use SilverStripe\ORM\DataObject;
@@ -567,5 +569,85 @@ class GroupTest extends FunctionalTest
         $ordinaryGroup->write();
 
         $this->assertTrue($ordinaryGroup->canEdit($securityAdmin));
+    }
+
+    public function testParentIDFieldExcludesCurrentGroup(): void
+    {
+        $this->logInWithPermission('ADMIN');
+        $group = $this->objFromFixture(Group::class, 'childgroup');
+
+        /** @var SearchableDropdownField $field */
+        $field = $group->getCMSFields()->dataFieldByName('ParentID');
+        $this->assertInstanceOf(SearchableDropdownField::class, $field);
+
+        $sourceIDs = array_map('intval', $field->getSourceList()->column('ID'));
+        $this->assertNotContains($group->ID, $sourceIDs);
+        $this->assertContains($this->idFromFixture(Group::class, 'parentgroup'), $sourceIDs);
+        $this->assertArrayNotHasKey($group->ID, $field->getSource());
+    }
+
+    public static function provideParentIDFieldLazyLoadThreshold(): array
+    {
+        // The offset is added to the number of groups the field can choose from
+        // to get the configured threshold
+        return [
+            'below threshold' => [
+                'thresholdOffset' => 1,
+                'expectLazyLoaded' => false,
+            ],
+            'at threshold' => [
+                'thresholdOffset' => 0,
+                'expectLazyLoaded' => false,
+            ],
+            'above threshold' => [
+                'thresholdOffset' => -1,
+                'expectLazyLoaded' => true,
+            ],
+        ];
+    }
+
+    #[DataProvider('provideParentIDFieldLazyLoadThreshold')]
+    public function testParentIDFieldLazyLoadThreshold(int $thresholdOffset, bool $expectLazyLoaded): void
+    {
+        $this->logInWithPermission('ADMIN');
+        $group = $this->objFromFixture(Group::class, 'childgroup');
+        // Count after logging in, because logging in creates a group of its own
+        $groupCount = Group::get()->exclude('ID', $group->ID)->count();
+        $threshold = $groupCount + $thresholdOffset;
+        Group::config()->set('dropdown_field_threshold', $threshold);
+
+        /** @var SearchableDropdownField $field */
+        $field = $group->getCMSFields()->dataFieldByName('ParentID');
+
+        $this->assertSame($expectLazyLoaded, $field->getIsLazyLoaded());
+        $this->assertSame($threshold, $field->getLazyLoadLimit());
+    }
+
+    public function testGetSearchDropdownFieldMulti(): void
+    {
+        $this->assertSame(
+            SearchableMultiDropdownField::class,
+            get_class(Group::getSearchDropdownField(Group::get(), 'Groups', 'Groups', null, true))
+        );
+        $this->assertSame(
+            SearchableDropdownField::class,
+            get_class(Group::getSearchDropdownField(Group::get(), 'Groups', 'Groups', null, false))
+        );
+    }
+
+    public function testSearchDropdownTitle(): void
+    {
+        $this->assertSame(
+            'Parent Group',
+            $this->objFromFixture(Group::class, 'parentgroup')->getSearchDropdownTitle()
+        );
+        $this->assertSame(
+            'Parent Group » Child Group',
+            $this->objFromFixture(Group::class, 'childgroup')->getSearchDropdownTitle()
+        );
+        $this->assertSame(
+            'Parent Group » Child Group » Grandchild Group',
+            $this->objFromFixture(Group::class, 'grandchildgroup')->getSearchDropdownTitle()
+        );
     }
 }
