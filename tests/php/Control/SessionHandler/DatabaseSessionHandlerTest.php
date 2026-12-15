@@ -259,6 +259,26 @@ class DatabaseSessionHandlerTest extends SapphireTest
         $this->assertSame($expected, $handler->validateId($sessionID));
     }
 
+    public static function provideValidateIdMalformed(): array
+    {
+        return [
+            'too short' => ['abc'],
+            'empty' => [''],
+            'dot' => ['bcaaaaaaaaaaaaaaaaaaaaaaaaaaaa.b'],
+            'relative path' => ['../bcaaaaaaaaaaaaaaaaaaaaaaaaaaaa01'],
+            'slash' => ['bcaaaaaaaaaaaa/aaaaaaaaaaaaaaaa01'],
+        ];
+    }
+
+    #[DataProvider('provideValidateIdMalformed')]
+    public function testValidateIdMalformed(string $sessionID): void
+    {
+        $handler = new DatabaseSessionHandler();
+        // Even an unexpired row stored under a malformed ID must not make that ID valid
+        $handler->write($sessionID, 'some-data');
+        $this->assertFalse($handler->validateId($sessionID));
+    }
+
     public static function provideUpdateTimestamp(): array
     {
         return [

@@ -313,6 +313,42 @@ class FileSessionHandlerTest extends SapphireTest
         }, true);
     }
 
+    public static function provideValidateIdMalformed(): array
+    {
+        return [
+            'too short' => ['abc'],
+            'empty' => [''],
+            'dot' => ['bcaaaaaaaaaaaaaaaaaaaaaaaaaaaa.b'],
+            'relative path' => ['../bcaaaaaaaaaaaaaaaaaaaaaaaaaaaa01'],
+            'slash' => ['bcaaaaaaaaaaaa/aaaaaaaaaaaaaaaa01'],
+        ];
+    }
+
+    #[DataProvider('provideValidateIdMalformed')]
+    public function testValidateIdMalformed(string $sessionID): void
+    {
+        $handler = new FileSessionHandler();
+        $handler->open(static::$sessionSavePath, 'PHPSESSID');
+        // Must return false rather than throw, so PHP can start a fresh session
+        $this->assertFalse($handler->validateId($sessionID));
+    }
+
+    public function testValidateIdExistingSession(): void
+    {
+        $handler = new FileSessionHandler();
+        $handler->open(static::$sessionSavePath, 'PHPSESSID');
+        $sessionID = FileSessionHandlerTest::ID_EXISTING;
+        $sessionFilePath = Path::join(static::$sessionSavePath, FileSessionHandler::SESSION_FILE_PREFIX . $sessionID);
+        $filesystem = new Filesystem();
+        $filesystem->dumpFile($sessionFilePath, 'data');
+        try {
+            $this->assertTrue($handler->validateId($sessionID));
+            $this->assertFalse($handler->validateId(FileSessionHandlerTest::ID_NEW));
+        } finally {
+            $filesystem->remove($sessionFilePath);
+        }
+    }
+
     public static function provideWrite(): array
     {
         return [

@@ -27,8 +27,8 @@ abstract class AbstractSessionHandler implements SessionHandlerInterface, Sessio
      * Check the PHP session ID i.e. PHPSESSID is valid against the default PHP session ID format.
      * This is a security measure to prevent people from injecting invalid session IDs in the request.
      *
-     * This only needs to be called on read()
-     * We do not need to call this on write(), destroy(), updateTimestamp(), or validateId()
+     * This only needs to be called on read() and validateId(), which receive the session ID from the request.
+     * We do not need to call this on write(), destroy(), or updateTimestamp()
      * as those methods are only called for session IDs that have already been accepted by PHP.
      */
     protected function checkSessionID(#[SensitiveParameter] string $id): void

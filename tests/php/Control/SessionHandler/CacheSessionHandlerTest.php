@@ -123,6 +123,46 @@ class CacheSessionHandlerTest extends SapphireTest
         $this->assertSame($expected, $handler->validateId($sessionID));
     }
 
+    public static function provideValidateIdMalformed(): array
+    {
+        // isStored is false for IDs that PSR-16 itself rejects as a cache key, so they can't be stored
+        return [
+            'too short' => [
+                'sessionID' => 'abc',
+                'isStored' => true,
+            ],
+            'empty' => [
+                'sessionID' => '',
+                'isStored' => false,
+            ],
+            'dot' => [
+                'sessionID' => 'bcaaaaaaaaaaaaaaaaaaaaaaaaaaaa.b',
+                'isStored' => true,
+            ],
+            'relative path' => [
+                'sessionID' => '../bcaaaaaaaaaaaaaaaaaaaaaaaaaaaa01',
+                'isStored' => false,
+            ],
+            'slash' => [
+                'sessionID' => 'bcaaaaaaaaaaaa/aaaaaaaaaaaaaaaa01',
+                'isStored' => false,
+            ],
+        ];
+    }
+
+    #[DataProvider('provideValidateIdMalformed')]
+    public function testValidateIdMalformed(string $sessionID, bool $isStored): void
+    {
+        $cache = new Psr16Cache(new ArrayAdapter());
+        $handler = new CacheSessionHandler($cache);
+        if ($isStored) {
+            // Even an entry stored under a malformed ID must not make that ID valid
+            $cache->set($sessionID, 'some-data', 60);
+        }
+        // Must return false rather than throw, so PHP can start a fresh session
+        $this->assertFalse($handler->validateId($sessionID));
+    }
+
     public function testUpdateTimestamp(): void
     {
         $arrayAdapter = new ArrayAdapter();
