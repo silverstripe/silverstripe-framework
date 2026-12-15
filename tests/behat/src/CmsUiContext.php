@@ -13,6 +13,7 @@ use PHPUnit\Framework\Assert;
 use SilverStripe\BehatExtension\Context\MainContextAwareTrait;
 use SilverStripe\BehatExtension\Utility\StepHelper;
 use Facebook\WebDriver\Exception\ElementNotInteractableException;
+use Facebook\WebDriver\Exception\StaleElementReferenceException;
 
 /**
  * CmsUiContext
@@ -88,8 +89,15 @@ class CmsUiContext implements Context
         if (!$container) {
             return;
         }
-        foreach ($container->findAll('css', 'button.toast__close') as $button) {
-            $button->click();
+        $buttons = $container->findAll('css', '.toast:not(.toast--dismissing) button.toast__close');
+        foreach ($buttons as $button) {
+            try {
+                if ($button->isVisible()) {
+                    $button->click();
+                }
+            } catch (ElementNotInteractableException | StaleElementReferenceException) {
+                // The toast started fading out or was removed between the find and the click
+            }
         }
     }
 
@@ -107,17 +115,24 @@ class CmsUiContext implements Context
             }
         } else {
             $page = $this->getSession()->getPage();
-            $container = $page->find('css', '.toasts');
+            $selector = '.toast--' . $type . ':not(.toast--dismissing)';
+            $endTime = microtime(true) + 5;
+            do {
+                $container = $page->find('css', '.toasts');
+                if ($container) {
+                    foreach ($container->findAll('css', $selector) as $toast) {
+                        $text = $toast->getText();
+                        if (str_contains($text, $notice)) {
+                            Assert::assertStringContainsString($notice, $text);
+                            return;
+                        }
+                    }
+                }
+                usleep(100000);
+            } while (microtime(true) < $endTime);
             if (!$container) {
                 Assert::assertNull('Not found', 'No toast container found');
                 return;
-            }
-            foreach ($container->findAll('css', '.toast--' . $type) as $toast) {
-                $text = $toast->getText();
-                if (str_contains($text, $notice)) {
-                    Assert::assertStringContainsString($notice, $text);
-                    return;
-                }
             }
             Assert::assertNull('Not found', 'No toast container found with text: ' . $notice);
         }

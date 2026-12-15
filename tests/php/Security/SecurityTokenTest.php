@@ -179,4 +179,43 @@ class SecurityTokenTest extends SapphireTest
         $this->assertNotEquals($t1->getName(), $t2->getName());
         $this->assertNotEquals($t1->getValue(), $t2->getValue());
     }
+
+    public function testCheckRefusesNumericallyEqualToken()
+    {
+        $t = new SecurityToken();
+        $t->setValue('0e' . str_repeat('1', 38));
+        $this->assertFalse($t->check('0e1'));
+    }
+
+    public function testCheckAcceptsExactNumericStringToken()
+    {
+        $t = new SecurityToken();
+        $t->setValue('0e' . str_repeat('1', 38));
+        $this->assertTrue($t->check('0e' . str_repeat('1', 38)));
+    }
+
+    public function testCheckRequestRefusesNumericallyEqualRequestVar()
+    {
+        $t = new SecurityToken();
+        $t->setValue('0e' . str_repeat('1', 38));
+        $r = new HTTPRequest('POST', 'dummy', [], [$t->getName() => '0e1']);
+        $this->assertFalse($t->checkRequest($r));
+    }
+
+    public function testCheckRequestRefusesNumericallyEqualHeader()
+    {
+        $t = new SecurityToken();
+        $t->setValue('0e' . str_repeat('1', 38));
+        $r = new HTTPRequest('POST', 'dummy');
+        $r->addHeader('X-Securityid', '0e1');
+        $this->assertFalse($t->checkRequest($r));
+    }
+
+    public function testCheckRequestRefusesArrayRequestVar()
+    {
+        $t = new SecurityToken();
+        $t->setValue('mytoken');
+        $r = new HTTPRequest('POST', 'dummy', [], [$t->getName() => ['mytoken']]);
+        $this->assertFalse($t->checkRequest($r));
+    }
 }

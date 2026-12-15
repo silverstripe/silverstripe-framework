@@ -2,6 +2,7 @@
 
 namespace SilverStripe\Control\SessionHandler;
 
+use RuntimeException;
 use SensitiveParameter;
 use Psr\SimpleCache\CacheInterface;
 
@@ -73,6 +74,13 @@ class CacheSessionHandler extends AbstractSessionHandler
      */
     public function validateId(#[SensitiveParameter] string $id): bool
     {
+        // A malformed ID can never belong to a session, so report it as invalid (PHP then starts a new session
+        // in strict mode) instead of passing it to the cache
+        try {
+            $this->checkSessionID($id);
+        } catch (RuntimeException $e) {
+            return false;
+        }
         return $this->cache->has($id);
     }
 
