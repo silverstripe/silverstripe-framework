@@ -332,6 +332,17 @@ class EmailTest extends SapphireTest
         $this->assertSame('sender@example.com', $email->getSender()->getAddress());
     }
 
+    public function testSendWithSender(): void
+    {
+        $email = $this->createTestEmail('Test send with sender');
+        $email->setSender('sender@example.com');
+        $email->send();
+
+        $sentMail = $this->getMailer()->findEmail('to@example.com');
+        $this->assertNotNull($sentMail);
+        $this->assertSame('Test send with sender', $sentMail['Subject']);
+    }
+
     public function testSetTo(): void
     {
         $email = new Email();
