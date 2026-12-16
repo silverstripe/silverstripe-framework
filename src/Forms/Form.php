@@ -138,7 +138,7 @@ class Form extends ModelData implements HasRequestHandler, ValidationInterface
     protected $strictFormMethodCheck = true;
 
     /**
-     * Populated by {@link loadDataFrom()}.
+     * Populated by {@link loadDataFrom()} or {@link setRecord()}.
      *
      * @var ModelData|null
      */
@@ -1300,14 +1300,24 @@ class Form extends ModelData implements HasRequestHandler, ValidationInterface
     }
 
     /**
-     * Returns the record that has given this form its data
-     * through {@link loadDataFrom()}.
+     * Returns the record that this form is for.
+     * {@link loadDataFrom()} or {@link setRecord()} sets this record.
      *
-     * @return ModelData
+     * @return ModelData|null
      */
     public function getRecord()
     {
         return $this->record;
+    }
+
+    /**
+     * Set the record that this form is for, without loading data from it.
+     * Use {@link loadDataFrom()} to set the record and load its data into the fields.
+     */
+    public function setRecord(?ModelData $record): static
+    {
+        $this->record = $record;
+        return $this;
     }
 
     /**
