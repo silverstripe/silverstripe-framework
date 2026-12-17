@@ -124,7 +124,7 @@ class TestMailer implements MailerInterface
 
     private function dispatchEvent(Email $email, ?Envelope $envelope = null): void
     {
-        $sender = $email->getSender()[0] ?? $email->getFrom()[0] ?? new Address('test.sender@example.com');
+        $sender = $email->getSender() ?? $email->getFrom()[0] ?? new Address('test.sender@example.com');
         $recipients = empty($email->getTo()) ? [new Address('test.recipient@example.com')] : $email->getTo();
         $envelope ??= new Envelope($sender, $recipients);
         $event = new MessageEvent($email, $envelope, $this->transport);
