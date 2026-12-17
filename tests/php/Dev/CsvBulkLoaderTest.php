@@ -75,6 +75,65 @@ class CsvBulkLoaderTest extends SapphireTest
     }
 
     /**
+     * Test import with headings that are field labels, as in a CSV export
+     */
+    public function testLoadWithFieldLabels()
+    {
+        $loader = new CsvBulkLoader(Player::class);
+        $results = $loader->load($this->csvPath . 'PlayersWithFieldLabels.csv');
+
+        $this->assertCount(1, $results);
+        $obj = Player::get()->find('FirstName', 'John');
+        $this->assertNotNull($obj);
+        $this->assertEquals("He's a good guy", $obj->Biography);
+        $this->assertEquals('1', $obj->IsRegistered);
+    }
+
+    /**
+     * Test that a column map entry and a field name both take precedence over a matching field label
+     */
+    public function testLoadWithFieldLabelsPrecedence()
+    {
+        // A label that is another field's name leaves that field's column alone
+        Config::modify()->merge(Player::class, 'field_labels', ['ExternalIdentifier' => 'Biography']);
+        DataObject::reset();
+        // A heading in the column map is read through the map, not as a label
+        $loader = new CustomLoader(Player::class);
+        $loader->columnMap = ['First Name' => '->importFirstName'];
+        $loader->load($this->csvPath . 'PlayersWithFieldLabels.csv');
+
+        $obj = Player::get()->find('FirstName', 'Customized John');
+        $this->assertNotNull($obj);
+        $this->assertNull($obj->ExternalIdentifier);
+        $this->assertEquals("He's a good guy", $obj->Biography);
+    }
+
+    /**
+     * Test that a label shared by two fields, or belonging to a relation, is not read as a field,
+     * and that a field name heading wins over a label heading for the same field
+     */
+    public function testLoadWithConflictingFieldLabels()
+    {
+        Config::modify()->merge(Player::class, 'field_labels', [
+            'ExternalIdentifier' => 'Name',
+            'Biography' => 'Name',
+        ]);
+        Config::modify()->merge(Player::class, 'summary_fields', [
+            'FirstName' => 'First Name',
+            'Team.Title' => 'Team',
+        ]);
+        DataObject::reset();
+        $loader = new CsvBulkLoader(Player::class);
+        $loader->load($this->csvPath . 'PlayersWithConflictingFieldLabels.csv');
+
+        $obj = Player::get()->find('FirstName', 'John');
+        $this->assertNotNull($obj);
+        $this->assertNull($obj->ExternalIdentifier);
+        $this->assertNull($obj->Biography);
+        $this->assertEquals(0, $obj->TeamID);
+    }
+
+    /**
      * Test plain import with clear_table_before_import
          */
     public function testDeleteExistingRecords()
