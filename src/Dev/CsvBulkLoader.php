@@ -112,6 +112,22 @@ class CsvBulkLoader extends BulkLoader
                 $remapper = $tabExtractor;
             }
 
+            // Read a heading that matches a field label, such as "First Name" in a CSV export, as that field
+            $labelMap = $this->hasHeaderRow ? $this->getFieldLabelMap() : [];
+            if (!empty($labelMap)) {
+                $columnRemapper = $remapper;
+                $remapper = function ($row, $rowOffset) use ($labelMap, $columnRemapper) {
+                    $row = $columnRemapper($row, $rowOffset);
+                    foreach ($labelMap as $label => $fieldName) {
+                        if (array_key_exists($label, $row ?? []) && !array_key_exists($fieldName, $row ?? [])) {
+                            $row[$fieldName] = $row[$label];
+                            unset($row[$label]);
+                        }
+                    }
+                    return $row;
+                };
+            }
+
             if ($this->hasHeaderRow) {
                 if (method_exists($csvReader, 'fetchAssoc')) {
                     $rows = $csvReader->fetchAssoc(0, $remapper);
@@ -145,6 +161,40 @@ class CsvBulkLoader extends BulkLoader
         $this->extend('onAfterProcessAll', $result, $preview);
 
         return $result;
+    }
+
+    /**
+     * Map the field labels of the object class to their database field names, so headings from a CSV export match.
+     * Leaves out a label shared by two fields, and a label that is itself a field name or a column map key.
+     */
+    private function getFieldLabelMap(): array
+    {
+        $class = $this->objectClass;
+        $schema = DataObject::getSchema();
+        $obj = DataObject::singleton($class);
+        $map = [];
+        $excluded = [];
+
+        foreach ([$obj->fieldLabels(false), $obj->summaryFields()] as $labels) {
+            foreach ($labels as $fieldName => $label) {
+                if (!is_string($label) || $label === $fieldName || !$schema->fieldSpec($class, $fieldName)) {
+                    continue;
+                }
+                if (isset($map[$label]) && $map[$label] !== $fieldName) {
+                    $excluded[$label] = true;
+                    continue;
+                }
+                $map[$label] = $fieldName;
+            }
+        }
+
+        foreach (array_keys($map) as $label) {
+            if ($schema->fieldSpec($class, $label) || isset($this->columnMap[$label])) {
+                $excluded[$label] = true;
+            }
+        }
+
+        return array_diff_key($map, $excluded);
     }
 
     protected function getNormalisedColumnMap()
