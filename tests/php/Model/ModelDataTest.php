@@ -2,6 +2,7 @@
 
 namespace SilverStripe\Model\Tests;
 
+use BadMethodCallException;
 use ReflectionMethod;
 use SilverStripe\ORM\FieldType\DBField;
 use SilverStripe\Dev\SapphireTest;
@@ -199,6 +200,130 @@ class ModelDataTest extends SapphireTest
         $container->setFailover($failover);
         $this->assertSame($failover, $container->getFailover(), 'getFailover() returned a different object');
         $this->assertFalse($container->hasMethod('testMethod'), 'testMethod() incorrectly reported as existing');
+    }
+
+    public function testHasMethodFailoverPerInstance()
+    {
+        $withMethod = new ModelDataTest\Container();
+        $withMethod->setFailover(new ModelDataTest\Failover());
+        $withoutMethod = new ModelDataTest\Container();
+        $withoutMethod->setFailover(new ModelData());
+
+        $this->assertTrue($withMethod->hasMethod('testMethod'));
+        $this->assertFalse($withoutMethod->hasMethod('testMethod'));
+    }
+
+    public function testAllMethodNamesFailoverPerInstance()
+    {
+        $withMethod = new ModelDataTest\Container();
+        $withMethod->setFailover(new ModelDataTest\Failover());
+        $withoutMethod = new ModelDataTest\Container();
+        $withoutMethod->setFailover(new ModelData());
+
+        $this->assertArrayHasKey('testmethod', $withMethod->allMethodNames(true));
+        $this->assertArrayNotHasKey('testmethod', $withoutMethod->allMethodNames(true));
+    }
+
+    public function testSetFailoverKeepsOtherInstanceMethods()
+    {
+        $withMethod = new ModelDataTest\Container();
+        $withMethod->setFailover(new ModelDataTest\Failover());
+        $other = new ModelDataTest\Container();
+        $other->setFailover(new ModelDataTest\Failover());
+
+        $other->setFailover(new ModelData());
+
+        $this->assertTrue($withMethod->hasMethod('testMethod'));
+        $this->assertSame('failover', $withMethod->testMethod());
+        $this->assertFalse($other->hasMethod('testMethod'));
+    }
+
+    public function testCallFailoverMethodAfterSetFailoverReplacesIt()
+    {
+        $container = new ModelDataTest\Container();
+        $container->setFailover(new ModelDataTest\Failover());
+        $container->setFailover(new ModelData());
+
+        $this->expectException(BadMethodCallException::class);
+        $container->testMethod();
+    }
+
+    public function testCallExtensionMethodOverFailoverMethod()
+    {
+        $container = new ModelDataTest\ExtendedContainer();
+        $container->setFailover(new ModelDataTest\Failover());
+
+        $this->assertSame('extension', $container->testMethod());
+    }
+
+    public function testAllMethodNamesExtensionMethodOverFailoverMethod()
+    {
+        $container = new ModelDataTest\ExtendedContainer();
+        $container->setFailover(new ModelDataTest\Failover());
+
+        $config = $container->allMethodNames(true)['testmethod'];
+        $this->assertArrayHasKey('callback', $config);
+        $this->assertArrayNotHasKey('property', $config);
+    }
+
+    public function testHasMethodIgnoresNonPublicFailoverMethods()
+    {
+        $container = new ModelDataTest\Container();
+        $container->setFailover(new ModelDataTest\Failover());
+
+        $this->assertFalse($container->hasMethod('protectedMethod'));
+        $this->assertFalse($container->hasMethod('getSecret'));
+    }
+
+    public function testCallProtectedFailoverMethod()
+    {
+        $container = new ModelDataTest\Container();
+        $container->setFailover(new ModelDataTest\Failover());
+
+        $this->expectException(BadMethodCallException::class);
+        $container->protectedMethod();
+    }
+
+    public function testCallPrivateFailoverMethod()
+    {
+        $container = new ModelDataTest\Container();
+        $container->setFailover(new ModelDataTest\Failover());
+
+        $this->expectException(BadMethodCallException::class);
+        $container->getSecret();
+    }
+
+    public function testGetFieldIgnoresPrivateFailoverGetter()
+    {
+        $container = new ModelDataTest\Container();
+        $container->setFailover(new ModelDataTest\Failover());
+
+        $this->assertNull($container->Secret);
+        $this->assertNull($container->obj('Secret'));
+    }
+
+    public function testHasMethodDefinesMethodsOnceWithFailover()
+    {
+        ModelDataTest\CountingContainer::$defineMethodsCalls = 0;
+        $container = new ModelDataTest\CountingContainer();
+        $container->setFailover(new ModelDataTest\Failover());
+
+        $container->hasMethod('missingMethod');
+        $container->hasMethod('anotherMissingMethod');
+        $container->hasMethod('testMethod');
+
+        $this->assertSame(1, ModelDataTest\CountingContainer::$defineMethodsCalls);
+    }
+
+    public function testFailoverMethodsFromNestedFailover()
+    {
+        $inner = new ModelData();
+        $inner->setFailover(new ModelDataTest\Failover());
+        $outer = new ModelDataTest\Container();
+        $outer->setFailover($inner);
+
+        $this->assertTrue($outer->hasMethod('testMethod'));
+        $this->assertArrayHasKey('testmethod', $outer->allMethodNames(true));
     }
 
     public function testIsAccessibleMethod()
