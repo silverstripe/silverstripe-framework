@@ -155,9 +155,10 @@ class HTTP
         $uri = $currentURL;
 
         $isRelative = false;
-        // We need absolute URLs for parse_url()
+        // We need absolute URLs for parse_url(). Root-relative URLs already include the base folder,
+        // so resolve them against the host rather than the base URL.
         if (Director::is_relative_url($uri)) {
-            $uri = Controller::join_links(Director::absoluteBaseURL(), $uri);
+            $uri = Director::absoluteURL($uri);
             $isRelative = true;
         }
 
