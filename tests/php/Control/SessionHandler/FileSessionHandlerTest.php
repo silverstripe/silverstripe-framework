@@ -299,6 +299,30 @@ class FileSessionHandlerTest extends SapphireTest
         }
     }
 
+    public function testReadFileDisappears(): void
+    {
+        $sessionID = FileSessionHandlerTest::ID_NEW;
+        $sessionFilePath = Path::join(static::$sessionSavePath, FileSessionHandler::SESSION_FILE_PREFIX . $sessionID);
+        $this->assertFileDoesNotExist($sessionFilePath);
+
+        $handler = $this->getMockBuilder(FileSessionHandler::class)->onlyMethods(['getLifetime'])->getMock();
+        $handler->expects($this->once())->method('getLifetime')->willReturnCallback(function () use ($sessionFilePath): int {
+            // Delete after the existence and modified time checks, but before reading.
+            unlink($sessionFilePath);
+            return 3600;
+        });
+        $handler->open(static::$sessionSavePath, 'PHPSESSID');
+        file_put_contents($sessionFilePath, 'session data');
+        try {
+            $this->assertSame('', $handler->read($sessionID));
+            $this->assertFileDoesNotExist($sessionFilePath);
+        } finally {
+            if (file_exists($sessionFilePath)) {
+                unlink($sessionFilePath);
+            }
+        }
+    }
+
     public function testReadExpired(): void
     {
         $handler = new FileSessionHandler();

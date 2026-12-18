@@ -142,6 +142,10 @@ class FileSessionHandler extends AbstractSessionHandler
                 return '';
             }
         } catch (RuntimeException $e) {
+            clearstatcache(true, $path);
+            if (!$filesystem->exists($path)) {
+                return '';
+            }
             $this->logError($this->getSafeExceptionMessage($e, $id));
             return false;
         }
@@ -150,6 +154,10 @@ class FileSessionHandler extends AbstractSessionHandler
         try {
             return $filesystem->readFile($path);
         } catch (IOException $e) {
+            clearstatcache(true, $path);
+            if (!$filesystem->exists($path)) {
+                return '';
+            }
             $this->logError('Could not read session file: ' . $this->getSafeExceptionMessage($e, $id));
             return false;
         }
