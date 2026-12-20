@@ -35,9 +35,11 @@ use SilverStripe\Forms\DropdownField;
 use SilverStripe\Forms\HiddenField;
 use SilverStripe\Forms\LiteralField;
 use SilverStripe\Forms\NumericField;
+use SilverStripe\Forms\SearchableDropdownField;
 use SilverStripe\Forms\TextareaField;
 use SilverStripe\Forms\TextField;
 use SilverStripe\ORM\FieldType\DBInt;
+use SilverStripe\ORM\Filters\ExactMatchFilter;
 use SilverStripe\ORM\Filters\WithinRangeFilter;
 use SilverStripe\ORM\Tests\DataObjectTest\TestGeneratedColumns;
 use SilverStripe\ORM\Tests\DataObjectTest\TestGeneratedColumnsManipulationExtension;
@@ -1609,6 +1611,54 @@ class DataObjectTest extends SapphireTest
                     'Captain.ID' => DropdownField::class,
                 ],
             ],
+            'foreign keys with a filter' => [
+                'config' => [
+                    'CaptainID' => ExactMatchFilter::class,
+                    'FounderID' => [
+                        'filter' => ExactMatchFilter::class,
+                    ],
+                    'Captain.FavouriteTeamID' => ExactMatchFilter::class,
+                ],
+                'generalSearchFieldName' => '',
+                'expected' => [
+                    'CaptainID' => SearchableDropdownField::class,
+                    'FounderID' => SearchableDropdownField::class,
+                    'Captain__FavouriteTeamID' => SearchableDropdownField::class,
+                ],
+            ],
+            'primary key with a filter' => [
+                'config' => [
+                    'ID' => ExactMatchFilter::class,
+                ],
+                'generalSearchFieldName' => '',
+                'expected' => [
+                    'ID' => NumericField::class,
+                ],
+            ],
+            'explicit dataType that differs from the field type' => [
+                'config' => [
+                    'CaptainID' => [
+                        'filter' => ExactMatchFilter::class,
+                        'dataType' => DBInt::class,
+                    ],
+                ],
+                'generalSearchFieldName' => '',
+                'expected' => [
+                    'CaptainID' => NumericField::class,
+                ],
+            ],
+            'match_any with dataType' => [
+                'config' => [
+                    'TitleOrDatabaseField' => [
+                        'match_any' => ['Title', 'DatabaseField'],
+                        'dataType' => DBVarchar::class,
+                    ],
+                ],
+                'generalSearchFieldName' => '',
+                'expected' => [
+                    'TitleOrDatabaseField' => TextField::class,
+                ],
+            ],
         ];
     }
 
@@ -1631,6 +1681,16 @@ class DataObjectTest extends SapphireTest
             $fieldMap[$field->getName()] = get_class($field);
         }
         $this->assertSame($expected, $fieldMap);
+    }
+
+    public function testScaffoldSearchFieldsKeepsEnumValuesWithFilter(): void
+    {
+        DataObjectTest\Fixture::config()->set('searchable_fields', [
+            'MyEnum' => ExactMatchFilter::class,
+        ]);
+
+        $field = DataObjectTest\Fixture::singleton()->scaffoldSearchFields()->dataFieldByName('MyEnum');
+        $this->assertSame(['25' => '25', '50' => '50', '75' => '75', '100' => '100'], $field->getSource());
     }
 
     public function testScaffoldSearchFieldsWithArg(): void
