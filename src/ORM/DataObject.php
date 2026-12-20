@@ -2541,7 +2541,12 @@ class DataObject extends ModelData implements DataObjectInterface, i18nEntityPro
             }
         // Use the explicitly defined dataType if one was set
         } elseif (isset($spec['dataType'])) {
-            $object = Injector::inst()->get($spec['dataType'], true);
+            // Use the field's own object if it's of that type, since some types (e.g. foreign keys and
+            // enums) need the name, record or values they were created with to scaffold a form field
+            $object = isset($spec['match_any']) ? null : $this->relObject($fieldName);
+            if (!is_object($object) || get_class($object) !== $spec['dataType']) {
+                $object = Injector::inst()->get($spec['dataType'], true);
+            }
             $field = $this->scaffoldFieldFromObject($object, $fieldName);
             $field->setName($fieldName);
         // Otherwise, use the database field's scaffolder
