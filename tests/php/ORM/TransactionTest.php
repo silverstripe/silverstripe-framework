@@ -102,6 +102,58 @@ class TransactionTest extends SapphireTest
         $this->assertCount(0, TestObject::get());
     }
 
+    public function testErrorRollsBackTransaction()
+    {
+        $conn = DB::get_conn();
+        $this->assertCount(0, TestObject::get());
+        try {
+            $conn->withTransaction(function () {
+                $obj = TransactionTest\TestObject::create();
+                $obj->Title = 'Test';
+                $obj->write();
+                throw new \TypeError('error, not an exception');
+            });
+        } catch (\TypeError $e) {
+            $this->assertEquals('error, not an exception', $e->getMessage());
+        }
+        $this->assertSame(0, $conn->transactionDepth());
+        $this->assertCount(0, TestObject::get());
+    }
+
+    public function testNestedTransactionWithCaughtError()
+    {
+        if (!DB::get_conn()->supportsSavepoints()) {
+            static::markTestSkipped('Current database does not support savepoints');
+        }
+
+        $conn = DB::get_conn();
+        $this->assertCount(0, TestObject::get());
+        $conn->withTransaction(function () use ($conn) {
+            $obj = TransactionTest\TestObject::create();
+            $obj->Title = 'Outer1';
+            $obj->write();
+
+            try {
+                $conn->withTransaction(function () {
+                    $obj = TransactionTest\TestObject::create();
+                    $obj->Title = 'Inner';
+                    $obj->write();
+                    throw new \TypeError('inner fails');
+                });
+            } catch (\TypeError $e) {
+                // The caller handles the failure and carries on with the outer transaction
+            }
+
+            $obj = TransactionTest\TestObject::create();
+            $obj->Title = 'Outer2';
+            $obj->write();
+        });
+
+        // The inner work is rolled back to its savepoint, the outer transaction is committed
+        $this->assertSame(0, $conn->transactionDepth());
+        $this->assertEquals(['Outer1', 'Outer2'], TestObject::get()->sort('Title')->column('Title'));
+    }
+
     public function testCreateWithTransaction()
     {
         // First/Second in a successful transaction

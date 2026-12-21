@@ -18,9 +18,13 @@ use SilverStripe\Dev\Deprecation;
 use SilverStripe\Dev\DevelopmentAdmin;
 use SilverStripe\Dev\SapphireTest;
 use SilverStripe\Dev\Tests\DeprecationTest\DeprecationTestException;
+use SilverStripe\Versioned\Versioned;
+use Symfony\Component\Console\Command\Command;
 use Symfony\Component\Console\Command\DumpCompletionCommand;
 use Symfony\Component\Console\Input\ArrayInput;
+use Symfony\Component\Console\Input\InputInterface;
 use Symfony\Component\Console\Output\BufferedOutput;
+use Symfony\Component\Console\Output\OutputInterface;
 
 class SakeTest extends SapphireTest
 {
@@ -246,6 +250,43 @@ class SakeTest extends SapphireTest
         $sake->setAutoExit(false);
         $versionProvider = new VersionProvider();
         $this->assertSame($versionProvider->getVersion(), $sake->getVersion());
+    }
+
+    public function testRunDefaultsToDraftStage(): void
+    {
+        if (!class_exists(Versioned::class)) {
+            $this->markTestSkipped('silverstripe/versioned is required');
+        }
+
+        $sake = new Sake(Injector::inst()->get(Kernel::class));
+        $sake->setAutoExit(false);
+
+        $stageDuringCommand = null;
+        $sake->add(new class($stageDuringCommand) extends Command {
+            private ?string $stage;
+
+            public function __construct(?string &$stage)
+            {
+                $this->stage = &$stage;
+                parent::__construct('test:stage');
+            }
+
+            protected function execute(InputInterface $input, OutputInterface $output): int
+            {
+                $this->stage = Versioned::get_stage();
+
+                return Command::SUCCESS;
+            }
+        });
+
+        // Simulate CLI default (live stage) before Sake::run() sets draft
+        Versioned::set_stage(Versioned::LIVE);
+
+        $input = new ArrayInput(['test:stage']);
+        $input->setInteractive(false);
+        $sake->run($input, new BufferedOutput());
+
+        $this->assertSame(Versioned::DRAFT, $stageDuringCommand);
     }
 
     public static function provideLegacyDevCommands(): array

@@ -11,6 +11,7 @@ use SilverStripe\ORM\Queries\SQLUpdate;
 use SilverStripe\ORM\Queries\SQLInsert;
 use BadMethodCallException;
 use Exception;
+use Throwable;
 use SilverStripe\Core\Extensible;
 use SilverStripe\Dev\Backtrace;
 
@@ -716,7 +717,9 @@ abstract class Database
         }
         try {
             call_user_func($callback);
-        } catch (Exception $ex) {
+        } catch (Throwable $ex) {
+            // Catch Throwable, not just Exception: an Error (e.g. a TypeError) must also roll back,
+            // or a nested transaction stays open and the outer one never commits
             if ($supported) {
                 $this->transactionRollback();
             }
