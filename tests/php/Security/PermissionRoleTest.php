@@ -2,6 +2,9 @@
 
 namespace SilverStripe\Security\Tests;
 
+use SilverStripe\Control\Controller;
+use SilverStripe\Forms\FieldList;
+use SilverStripe\Forms\Form;
 use SilverStripe\ORM\DataObject;
 use SilverStripe\Security\PermissionRole;
 use SilverStripe\Security\PermissionRoleCode;
@@ -53,6 +56,25 @@ class PermissionRoleTest extends FunctionalTest
         $this->assertTrue(
             $result->isValid(),
             'Members with ADMIN can create privileged permission role codes'
+        );
+    }
+
+    public function testReadonlyFormShowsAssignedCodes()
+    {
+        $role = $this->objFromFixture(PermissionRole::class, 'role');
+        $this->logInWithPermission('ADMIN');
+
+        // Making the form readonly is what sudo mode does when it is not active
+        $form = new Form(Controller::create(), 'RoleForm', $role->getCMSFields(), new FieldList());
+        $form->loadDataFrom($role);
+        $form->makeReadonly();
+
+        $field = $form->Fields()->dataFieldByName('Codes');
+        $this->assertSame($form, $field->getForm());
+        $this->assertMatchesRegularExpression(
+            '/<input[^>]*value="ADMIN"[^>]*checked="checked"/',
+            $field->Field(),
+            'Permissions assigned to the role are checked in the readonly form'
         );
     }
 }

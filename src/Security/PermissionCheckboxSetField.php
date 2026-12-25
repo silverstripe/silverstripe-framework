@@ -360,6 +360,8 @@ class PermissionCheckboxSetField extends FormField
             $this->filterField,
             $this->records
         );
+        // Keep the form so that the record is still found when no records were passed to the field
+        $readonly->setForm($this->form);
 
         return $readonly;
     }
