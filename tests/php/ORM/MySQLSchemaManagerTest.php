@@ -2,10 +2,13 @@
 
 namespace SilverStripe\ORM\Tests;
 
+use ArrayIterator;
 use PHPUnit\Framework\Attributes\DataProvider;
 use ReflectionMethod;
+use ReflectionProperty;
 use SilverStripe\Core\Config\Config;
 use SilverStripe\ORM\Connect\MySQLSchemaManager;
+use SilverStripe\ORM\Connect\Query;
 use SilverStripe\Dev\SapphireTest;
 use SilverStripe\ORM\Tests\MySQLSchemaManagerTest\MySQLDBDummy;
 
@@ -206,6 +209,73 @@ class MySQLSchemaManagerTest extends SapphireTest
             'int not null auto_increment',
             $mgr->IdColumn([]),
             'mariadb IdColumn forced off has no width'
+        );
+    }
+
+    public static function provideFieldListCollation(): array
+    {
+        return [
+            'collation is listed' => [
+                'collation' => 'utf8mb4_unicode_ci',
+                'collationInfo' => [['Collation' => 'utf8mb4_unicode_ci', 'Charset' => 'utf8mb4']],
+                'expected' => 'varchar(50) character set utf8mb4 collate utf8mb4_unicode_ci',
+            ],
+            'charset comes from the listed collation' => [
+                'collation' => 'utf8_general_ci',
+                'collationInfo' => [['Collation' => 'utf8_general_ci', 'Charset' => 'utf8mb3']],
+                'expected' => 'varchar(50) character set utf8mb3 collate utf8_general_ci',
+            ],
+            'collation is listed without a charset' => [
+                'collation' => 'utf8mb4_uca1400_ai_ci',
+                'collationInfo' => [['Collation' => 'uca1400_ai_ci', 'Charset' => null]],
+                'expected' => 'varchar(50) character set utf8mb4 collate utf8mb4_uca1400_ai_ci',
+            ],
+            'collation is not listed' => [
+                'collation' => 'utf8mb3_uca1400_ai_ci',
+                'collationInfo' => [],
+                'expected' => 'varchar(50) character set utf8mb3 collate utf8mb3_uca1400_ai_ci',
+            ],
+        ];
+    }
+
+    #[DataProvider('provideFieldListCollation')]
+    public function testFieldListCollation(string $collation, array $collationInfo, string $expected): void
+    {
+        $field = [
+            'Type' => 'varchar(50)',
+            'Collation' => $collation,
+            'Null' => 'YES',
+            'Default' => null,
+            'Extra' => '',
+        ];
+        $queries = [];
+        $manager = $this->getMockBuilder(MySQLSchemaManager::class)->onlyMethods(['query'])->getMock();
+        $manager->method('query')->willReturnCallback(
+            function (string $sql) use (&$queries, $field, $collationInfo): Query {
+                $queries[] = $sql;
+                $records = str_starts_with($sql, 'SHOW COLLATION')
+                    ? $collationInfo
+                    : [['Field' => 'First'] + $field, ['Field' => 'Second'] + $field];
+                $query = $this->getMockBuilder(Query::class)->onlyMethods(['getIterator', 'numRecords'])->getMock();
+                $query->method('getIterator')->willReturn(new ArrayIterator($records));
+                return $query;
+            }
+        );
+
+        $cache = new ReflectionProperty(MySQLSchemaManager::class, '_cache_collation_info');
+        $originalCache = $cache->getValue();
+        $cache->setValue(null, []);
+        try {
+            $fieldList = $manager->fieldList('MyTable');
+        } finally {
+            $cache->setValue(null, $originalCache);
+        }
+
+        $this->assertSame(['First' => $expected, 'Second' => $expected], $fieldList);
+        // The collation info is cached, so it's only looked up for the first of the two columns
+        $this->assertSame(
+            ['SHOW FULL FIELDS IN "MyTable"', "SHOW COLLATION LIKE '$collation'"],
+            $queries
         );
     }
 
