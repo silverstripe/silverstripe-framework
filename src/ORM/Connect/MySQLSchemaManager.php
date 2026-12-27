@@ -278,8 +278,11 @@ class MySQLSchemaManager extends DBSchemaManager
             if ($field['Collation'] && $field['Collation'] != 'NULL') {
                 // Cache collation info to cut down on database traffic
                 if (!isset(MySQLSchemaManager::$_cache_collation_info[$field['Collation']])) {
-                    MySQLSchemaManager::$_cache_collation_info[$field['Collation']]
-                        = $this->query("SHOW COLLATION LIKE '{$field['Collation']}'")->record();
+                    $collInfo = $this->query("SHOW COLLATION LIKE '{$field['Collation']}'")->record() ?? [];
+                    // For UCA 14.0.0 collations (e.g. utf8mb4_uca1400_ai_ci) MariaDB gives a null charset, or no record
+                    // at all if the connection uses another charset. The collation name starts with the charset.
+                    $collInfo['Charset'] ??= explode('_', $field['Collation'])[0];
+                    MySQLSchemaManager::$_cache_collation_info[$field['Collation']] = $collInfo;
                 }
                 $collInfo = MySQLSchemaManager::$_cache_collation_info[$field['Collation']];
                 $fieldSpec .= " character set $collInfo[Charset] collate $field[Collation]";
