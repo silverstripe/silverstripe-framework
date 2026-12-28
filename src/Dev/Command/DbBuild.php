@@ -210,8 +210,8 @@ class DbBuild extends DevCommand implements PermissionProvider
     }
 
     /**
-     * Given a base data class, a field name and a mapping of class replacements, look for obsolete
-     * values in the $dataClass's $fieldName column and replace it with $mapping
+     * Replace obsolete class names in the $fieldName column of each of the $dataClass's tables.
+     * A name is not changed if its replacement class is not valid for the field.
      *
      * @param string $dataClass The data class to look up
      * @param string $fieldName The field name to look in for obsolete class names
@@ -225,32 +225,47 @@ class DbBuild extends DevCommand implements PermissionProvider
             return;
         }
 
-        // Load a list of any records that have obsolete class names
-        $table = $schema->tableName($dataClass);
-        $currentClassNameList = DB::query("SELECT DISTINCT(\"{$fieldName}\") FROM \"{$table}\"")->column();
+        $allowedClasses = DataObject::singleton($dataClass)->dbObject($fieldName)->getEnum();
 
-        // Get all invalid classes for this field
-        $invalidClasses = array_intersect($currentClassNameList ?? [], array_keys($mapping ?? []));
-        if (!$invalidClasses) {
-            return;
-        }
-
-        $numberClasses = count($invalidClasses ?? []);
-        DB::alteration_message(
-            "Correcting obsolete {$fieldName} values for {$numberClasses} outdated types",
-            'obsolete'
-        );
-
-        // Build case assignment based on all intersected legacy classnames
-        $cases = [];
-        $params = [];
-        foreach ($invalidClasses as $invalidClass) {
-            $cases[] = "WHEN \"{$fieldName}\" = ? THEN ?";
-            $params[] = $invalidClass;
-            $params[] = $mapping[$invalidClass];
-        }
-
+        // Check every table. An obsolete name can be in one table and not in the others.
         foreach ($this->getClassTables($dataClass) as $table) {
+            $currentClassNameList = DB::query("SELECT DISTINCT(\"{$fieldName}\") FROM \"{$table}\"")->column();
+
+            // Get the obsolete names in this table that have a mapping
+            $obsoleteClasses = array_intersect($currentClassNameList ?? [], array_keys($mapping ?? []));
+            if (!$obsoleteClasses) {
+                continue;
+            }
+
+            // Build a case for each name that has a valid replacement
+            $cases = [];
+            $params = [];
+            foreach ($obsoleteClasses as $obsoleteClass) {
+                $newClass = $mapping[$obsoleteClass];
+                // Do not write a class that the field does not allow. The database can store it as an empty value.
+                if (!in_array($newClass, $allowedClasses, true)) {
+                    DB::alteration_message(
+                        "Skipped obsolete {$fieldName} value '{$obsoleteClass}' in {$table}. The replacement class"
+                        . " '{$newClass}' does not exist or is not valid for this field."
+                        . ' Check the classname_value_remapping configuration.',
+                        'notice'
+                    );
+                    continue;
+                }
+                $cases[] = "WHEN \"{$fieldName}\" = ? THEN ?";
+                $params[] = $obsoleteClass;
+                $params[] = $newClass;
+            }
+            if (!$cases) {
+                continue;
+            }
+
+            $numberClasses = count($cases);
+            DB::alteration_message(
+                "Correcting obsolete {$fieldName} values in {$table} for {$numberClasses} outdated types",
+                'obsolete'
+            );
+
             $casesSQL = implode(' ', $cases);
             $sql = "UPDATE \"{$table}\" SET \"{$fieldName}\" = CASE {$casesSQL} ELSE \"{$fieldName}\" END";
             DB::prepared_query($sql, $params);
@@ -258,7 +273,7 @@ class DbBuild extends DevCommand implements PermissionProvider
     }
 
     /**
-     * Get tables to update for this class
+     * Get the tables that can hold class names for this class
      */
     protected function getClassTables(string $dataClass): iterable
     {
@@ -309,6 +324,9 @@ class DbBuild extends DevCommand implements PermissionProvider
     protected function migrateClassNames(): void
     {
         $remappingConfig = static::config()->get('classname_value_remapping');
+        if (!$remappingConfig) {
+            return;
+        }
         $remappingFields = $this->getClassNameRemappingFields();
         foreach ($remappingFields as $className => $fieldNames) {
             foreach ($fieldNames as $fieldName) {
