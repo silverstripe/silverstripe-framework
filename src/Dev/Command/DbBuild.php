@@ -16,6 +16,7 @@ use SilverStripe\ORM\Connect\TableBuilder;
 use SilverStripe\ORM\DataObject;
 use SilverStripe\ORM\DB;
 use SilverStripe\ORM\FieldType\DBClassName;
+use SilverStripe\ORM\FieldType\DBClassNameVarchar;
 use SilverStripe\Security\PermissionProvider;
 use SilverStripe\Security\Security;
 use SilverStripe\Versioned\Versioned;
@@ -280,8 +281,8 @@ class DbBuild extends DevCommand implements PermissionProvider
     }
 
     /**
-     * Find all DBClassName fields on valid subclasses of DataObject that should be remapped. This includes
-     * `ClassName` fields as well as polymorphic class name fields.
+     * Find the class name fields to remap on all valid subclasses of DataObject. These are DBClassName and
+     * DBClassNameVarchar fields, including `ClassName` and polymorphic class name fields.
      *
      * @return array[]
      */
@@ -294,7 +295,8 @@ class DbBuild extends DevCommand implements PermissionProvider
         foreach ($dataClasses as $className) {
             $fieldSpecs = $schema->fieldSpecs($className);
             foreach ($fieldSpecs as $fieldName => $fieldSpec) {
-                if (Injector::inst()->create($fieldSpec, 'Dummy') instanceof DBClassName) {
+                $field = Injector::inst()->create($fieldSpec, 'Dummy');
+                if ($field instanceof DBClassName || $field instanceof DBClassNameVarchar) {
                     $remapping[$className][] = $fieldName;
                 }
             }
